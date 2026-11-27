@@ -1,0 +1,112 @@
+import { Pool, type PoolClient } from "pg";
+
+declare global {
+  var khataPool: Pool | undefined;
+  var khataSchemaReady: Promise<void> | undefined;
+}
+
+function pool() {
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) throw new Error("DATABASE_URL is required");
+  return (globalThis.khataPool ??= new Pool({ connectionString, max: 5 }));
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS customers (
+  id uuid PRIMARY KEY,
+  code text UNIQUE NOT NULL,
+  name text NOT NULL,
+  locality text NOT NULL DEFAULT '',
+  pin_salt text NOT NULL,
+  pin_hash text NOT NULL,
+  start_date date NOT NULL,
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS products (
+  id uuid PRIMARY KEY,
+  name text NOT NULL,
+  unit text NOT NULL,
+  price_paise integer NOT NULL CHECK (price_paise >= 0),
+  active boolean NOT NULL DEFAULT true
+);
+CREATE TABLE IF NOT EXISTS entries (
+  id uuid PRIMARY KEY,
+  customer_id uuid NOT NULL REFERENCES customers(id),
+  ledger text NOT NULL CHECK (ledger IN ('khata','udhar')),
+  business_date date NOT NULL,
+  period text,
+  item text NOT NULL,
+  product_id uuid REFERENCES products(id),
+  quantity numeric(12,3) NOT NULL CHECK (quantity > 0),
+  unit text NOT NULL,
+  unit_price_paise integer NOT NULL CHECK (unit_price_paise >= 0),
+  amount_paise integer NOT NULL CHECK (amount_paise > 0),
+  entry_method text NOT NULL,
+  review_status text NOT NULL DEFAULT 'clear',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS payments (
+  id uuid PRIMARY KEY,
+  customer_id uuid NOT NULL REFERENCES customers(id),
+  ledger text NOT NULL CHECK (ledger IN ('khata','udhar')),
+  business_date date NOT NULL,
+  period text,
+  amount_paise integer NOT NULL CHECK (amount_paise > 0),
+  mode text NOT NULL CHECK (mode IN ('cash','online')),
+  note text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS repayment_allocations (
+  payment_id uuid NOT NULL REFERENCES payments(id),
+  entry_id uuid NOT NULL REFERENCES entries(id),
+  amount_paise integer NOT NULL CHECK (amount_paise > 0),
+  PRIMARY KEY (payment_id, entry_id)
+);
+CREATE TABLE IF NOT EXISTS audit_events (
+  id uuid PRIMARY KEY,
+  customer_id uuid REFERENCES customers(id),
+  record_type text NOT NULL,
+  record_id uuid NOT NULL,
+  action text NOT NULL,
+  before_value jsonb,
+  after_value jsonb,
+  reason text NOT NULL DEFAULT '',
+  actor text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS login_attempts (
+  key text PRIMARY KEY,
+  attempts integer NOT NULL DEFAULT 0,
+  expires_at timestamptz NOT NULL
+);
+`;
+
+export async function db() {
+  const client = pool();
+  globalThis.khataSchemaReady ??= client.query(schema).then(() => undefined).catch(error => {
+    globalThis.khataSchemaReady = undefined;
+    throw error;
+  });
+  await globalThis.khataSchemaReady;
+  return client;
+}
+
+export async function transaction<T>(work: (client: PoolClient) => Promise<T>) {
+  const client = await (await db()).connect();
+  try {
+    await client.query("BEGIN");
+    const result = await work(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export function periodOf(date: string) {
+  return date.slice(0, 7);
+}

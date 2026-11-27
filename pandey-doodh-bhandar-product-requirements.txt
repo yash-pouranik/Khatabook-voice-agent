@@ -1,0 +1,412 @@
+PANDEY DOODH BHANDAR | PRODUCT REQUIREMENTS 1
+PRODUCT REQUIREMENTS SPECIFICATION
+Pandey Doodh Bhandar
+Voice Khata
+Hackathon build brief for a voice-first bookkeeping website with a customer-facing
+monthly ledger.
+Decision Specification
+Product Responsive web application for the shopkeeper and customers
+Primary problem
+Daily purchases for monthly customers are manually recorded on paper cards, making
+entry repetitive and balances harder to review.
+Core promise
+Record a charge by speaking, confirm it before saving, and make the resulting ledger
+transparent to both shopkeeper and customer.
+MVP boundary
+Customer/product setup, voice-assisted transaction entry, payments, balances, customer
+statement, disputes, and basic shopkeeper summaries.
+1. Product context and outcome
+Pandey Doodh Bhandar is a neighborhood dairy in Indore serving roughly 400–500 local customers.
+Customers may pay for each purchase immediately or maintain a monthly account. For monthly
+accounts, the shopkeeper currently writes each day’s purchases and charges on a customer card and
+totals them at month end. The product digitizes this khata while preserving a simple, trustworthy
+workflow.
+The hackathon prototype should demonstrate one complete loop: the shopkeeper records a purchase,
+verifies the interpreted details, the customer can see the itemized charge and running balance, and the
+shopkeeper can record payment or resolve a flagged mistake.
+2. Users and permissions
+User Needs Permissions
+Shopkeeper
+Enter purchases quickly, collect payments,
+answer balance questions, correct errors.
+Manage customers/products; add, review,
+correct or void entries; view all shop reports.
+Customer
+See what they were charged and what they
+may owe next month.
+View only their own ledger and payments;
+submit a dispute or question.
+Assistant
+(optional later)
+Help with routine shop operations.
+Only permissions explicitly granted by
+shopkeeper; omit from MVP if time is limited.
+3. Goals and out of scope
+Goals
+• Make daily entry faster through voice while retaining manual entry as a fallback.
+• Keep monthly totals accurate, explainable, and tied to dated line items.
+PANDEY DOODH BHANDAR | PRODUCT REQUIREMENTS 2
+• Let customers independently inspect their charges and flag an error before month-end.
+• Give the shopkeeper a quick view of unpaid accounts and collections.
+Not in the first release
+• Online payments, payment gateway, automatic collection, or automatic WhatsApp reminders.
+• Inventory purchasing, supplier accounting, tax filing, payroll, or a full POS system.
+• Customer app installation; the customer experience is a responsive website.
+• Executing AI-generated database code. AI may interpret and summarize, but financial records are
+read or changed through fixed, validated application operations.
+PANDEY DOODH BHANDAR | PRODUCT REQUIREMENTS 3
+4. Primary user journeys
+4.1 Shopkeeper records a purchase by voice
+• Shopkeeper selects the voice-entry action and speaks, for example: “Add one litre of milk for Sunita
+today.”
+• The application converts speech into a draft containing customer, product, quantity, date, price, and
+total.
+• The draft is shown in text and, where supported, read back. The shopkeeper confirms, edits, or
+cancels.
+• Only after confirmation does the system save the entry and update the account balance. A success
+message and updated balance are shown.
+4.2 Customer checks the monthly account
+• Customer opens the customer website and authenticates using the selected MVP method (for
+example, a shop-issued customer code plus OTP, or a secure sign-in link).
+• Customer sees the billing period, dated itemized charges, payments, total purchases, and current
+amount due.
+• Customer can open a line item and flag it as incorrect, optionally adding a note.
+• The item remains visible and marked “under review”; it is not silently removed or changed. The
+shopkeeper reviews and resolves the dispute.
+4.3 Shopkeeper checks dues and records payment
+• Shopkeeper views customers with outstanding balances for a selected billing period.
+• Shopkeeper opens a customer account, checks the ledger, and records full or partial payment with
+date and optional note.
+• The payment appears in both shopkeeper and customer views; the remaining balance is recalculated
+from ledger entries.
+PANDEY DOODH BHANDAR | PRODUCT REQUIREMENTS 4
+5. Functional requirements
+ID Requirement Acceptance condition
+FR-01 Customer management
+Shopkeeper can create, edit, search, and deactivate a customer. Existing
+ledger history remains available after deactivation.
+FR-02 Product and price setup
+Shopkeeper can configure product name, unit, and default price. Each
+saved charge retains its actual unit price even after a later price change.
+FR-03 Voice-assisted entry
+Shopkeeper can speak a purchase. App produces an editable draft with the
+recognized text and parsed fields.
+FR-04 Confirmation gate
+A purchase is never committed from speech alone. Shopkeeper must
+confirm the visible/announced customer, product, quantity, date, and price
+or total.
+FR-05 Manual fallback
+Shopkeeper can create the same purchase through a form if voice or
+network is unavailable.
+FR-06 Ledger and balance
+Customer account lists dated purchases and payments; period total equals
+purchases minus payments applied to that period.
+FR-07 Payment recording
+Shopkeeper can record full or partial payment. It appears once and
+updates the balance once.
+FR-08 Customer statement
+Authenticated customer sees only their account, itemized charges,
+payments, period, and running/closing balance.
+FR-09 Dispute workflow
+Customer can flag a line item. Shopkeeper can mark it reviewed and
+resolve it with an explanation; history is retained.
+FR-10 Dues summary
+Shopkeeper can see customers with unpaid balances and aggregate
+purchases, payments, and outstanding amounts for a selected period.
+FR-11 Audit history
+Changes to saved financial records record actor, time, old/new values, and
+reason where applicable.
+FR-12 Safe retry
+Retry after a timeout or repeated tap must not create duplicate purchase
+or payment records.
+6. Wrong inputs and exception handling
+The application must treat speech output as a proposed transaction, not as authoritative financial data.
+The following cases are required for the prototype and its demo.
+Case Required behavior
+Unclear speech or missing
+field
+Ask a short follow-up or let the shopkeeper edit the draft. Do not guess a
+customer, quantity, or price.
+Customer name matches
+multiple records
+Show likely matches with an identifying detail; require selection before saving.
+Customer not found
+Offer search/create flow; do not create a new person automatically from a spoken
+name.
+Product or unit not
+recognized
+Ask the shopkeeper to choose from configured products or enter a manual line.
+PANDEY DOODH BHANDAR | PRODUCT REQUIREMENTS 5
+Case Required behavior
+Ambiguous quantity / unit
+Ask whether the user meant the specific quantity and unit; display the parsed
+value before confirmation.
+Price missing or inconsistent
+Use configured price only if its product/unit match is clear and show it for
+confirmation. Otherwise ask for price. Never silently change a quoted amount.
+Wrong date or billing period
+Show date and billing period in the draft; allow edit before commit. Handle
+month-end/time-zone boundaries consistently.
+Duplicate voice request or
+repeated tap
+Use an idempotency key or equivalent duplicate protection; show existing result if
+the request already committed.
+Network / server failure
+Clearly say the entry was not saved unless server confirms commit. Permit retry
+without duplicate creation.
+Customer disputes charge
+Mark entry as under review; do not erase or change it automatically. Shopkeeper
+resolution is recorded in the audit history.
+Unauthorized customer
+access
+Deny access without revealing whether another customer account exists; log
+security-relevant failures.
+7. AI behavior and guardrails
+AI is used for speech transcription, extracting transaction fields from the shopkeeper’s utterance, and
+answering supported questions from application-provided records. The model does not own the ledger
+and cannot directly execute arbitrary code or database statements.
+Guardrail Requirement
+No silent writes
+AI can prepare a draft. Only an explicit confirmation through the application workflow
+can commit a purchase or payment.
+Structured output
+Extraction returns a strict schema: intent, customer candidate, product lines,
+quantities/units, date, payment amount, confidence, and missing/ambiguous fields.
+Invalid schema is rejected.
+Grounded answers
+Balance and dues answers are computed from trusted application data and
+deterministic business logic. The assistant states the period and relevant total; it does
+not invent missing records.
+No arbitrary query
+execution
+Do not generate or run model-produced JavaScript, SQL, or database commands.
+Expose only fixed, permission-checked operations such as find customer, list ledger,
+record confirmed purchase, and record payment.
+Least privilege
+Customer requests are scoped to the authenticated customer ID on the server, never to
+an ID supplied only in prompt text. Shopkeeper actions require shopkeeper
+authorization.
+Ambiguity handling
+If customer, item, quantity, unit, date, or price is uncertain, ask or hand back an
+editable draft. Never resolve ambiguity by guessing on money-affecting fields.
+Prompt injection
+resistance
+Treat spoken/transcribed content as user data, not system instructions. Ignore
+instructions embedded in customer names, notes, or ledger text.
+Privacy minimization
+Send only the data needed for the current operation to AI services. Avoid exposing
+phone/address or other customers’ records in prompts or answers.
+PANDEY DOODH BHANDAR | PRODUCT REQUIREMENTS 6
+Guardrail Requirement
+Safe failure
+If AI/transcription is unavailable or returns invalid data, fall back to manual entry and
+preserve any unsaved draft.
+Transparency
+Show the recognized speech and proposed fields before commit; clearly identify
+balances as based on saved records for a named period.
+8. Non-functional requirements
+Area Requirement for prototype
+Usability
+Phone-first responsive layouts; primary daily entry should be reachable in one or two
+actions. Labels and errors use plain language.
+Performance
+Typical ledger and customer lookup views should load within 2 seconds on a reasonable
+mobile connection; voice draft should return promptly or present progress/fallback. These
+are prototype targets, to be measured.
+Reliability
+Committed financial records must not be lost or duplicated due to retries. Errors must
+distinguish “saved” from “not saved/unknown.”
+Security
+HTTPS in deployment; authenticated sessions; role checks on every server request; secure
+password/code handling; rate limits on authentication and sensitive actions.
+Privacy
+Customers can access only their own data. Collect only data needed for account
+identification and operations. Provide a data-retention/deletion approach before real
+deployment.
+Accessibility
+Readable contrast, keyboard support, labeled form controls, and transaction review that
+does not rely only on color or audio.
+Auditability
+Financial changes and dispute resolutions preserve who changed what and when. Avoid
+destructive hard deletes of posted charges/payments.
+Compatibility
+Support current mobile browsers used on Android and desktop browser for shopkeeper
+operations. Test on a real phone.
+Localization
+Keep UI and voice language configurable. MVP should explicitly choose supported
+language(s); do not claim broad multilingual accuracy without evaluation.
+9. Data model and business rules
+Record Minimum fields
+Customer id, display name, optional phone/locality, status, authentication link/credential reference
+Product id, name, unit, default price, active status
+Purchase line
+id, customer id, timestamp/date, billing period, product id/name snapshot, quantity, unit,
+unit price snapshot, total, entry method, creator, status
+Payment
+id, customer id, date, billing period/allocation, amount, payment note, creator,
+idempotency reference
+Dispute
+id, customer id, purchase line id, customer note, status, opened/resolved timestamps,
+resolver, resolution note
+Audit event record type/id, actor, action, prior/new values or reference, reason, timestamp
+PANDEY DOODH BHANDAR | PRODUCT REQUIREMENTS 7
+Business rules
+• All money is stored as integer paise or an equivalent exact decimal representation; never use
+floating-point arithmetic for balances.
+• A billing period is explicit, normally a calendar month in Asia/Kolkata. Confirm the shop’s actual billing
+convention before production.
+• Period balance = sum of posted purchase lines − sum of payments allocated to that period, with any
+opening balance shown separately if supported.
+• Product name, unit, and unit price used at purchase time are snapshotted so later catalog edits do
+not rewrite history.
+• Corrections use an auditable edit/void or adjustment flow; posted financial history is not silently
+deleted.
+• A transaction’s created time and business date are distinct when needed; the customer-visible date
+follows the shop’s chosen business-date rule.
+10. MVP scope and build sequence
+Priorit
+y
+Build item Demo proof
+P0
+Shopkeeper sign-in and customer/product seed
+or setup
+Shopkeeper can reach the protected dashboard.
+P0
+Manual purchase entry and deterministic ledger
+math
+Add a charge and see correct total/balance.
+P0 Voice-to-draft, confirmation/edit/cancel Speak a charge; inspect and confirm or correct it.
+P0 Payments and outstanding dues list
+Record partial payment and see balance change
+once.
+P0 Customer secure statement and dispute flag Customer sees own line items and flags one entry.
+P1
+Shopkeeper natural-language read queries over
+fixed tools
+Ask “Who still owes this month?” and see
+data-grounded result.
+Later
+Notifications, analytics, customer self-service
+onboarding, offline sync, exports
+Only after core transaction accuracy and access
+control work.
+Suggested one-week prototype plan
+• Day 1: confirm billing rules, sketch screens, define schema, seed realistic demo data.
+• Days 2–3: customer/product setup, manual ledger, payment calculation, and shopkeeper dashboard.
+• Day 4: voice transcription and structured draft extraction with confirmation and fallback.
+• Day 5: customer statement, authentication boundary, and dispute workflow.
+• Day 6: wrong-input cases, evaluation harness, security checks, and mobile testing.
+• Day 7: fix demo blockers, rehearse the end-to-end story, prepare fallback demo data.
+11. AI and product evaluation
+Evaluate the AI as a component, while separately testing the financial application logic. A good
+transcript is not enough: the key outcome is whether a correct, confirmed ledger entry results.
+PANDEY DOODH BHANDAR | PRODUCT REQUIREMENTS 8
+Evaluation Method Prototype target
+Field extraction
+accuracy
+Create a labeled set of utterances spanning names,
+products, quantities, units, dates, prices,
+Hindi/English/code-switching if supported. Compare
+extracted fields to labels.
+Track exact match per critical
+field; report errors by field and
+language. Do not claim
+unsupported language
+coverage.
+Ambiguity safety
+Include unclear names, missing units, conflicting price,
+and low-confidence speech.
+No auto-commit when a
+money-affecting field is
+ambiguous; assistant asks or
+returns editable draft.
+Confirmation
+integrity
+Try to save without confirmation, alter draft after
+confirmation, double-tap, and retry after timeout.
+Only confirmed exact draft
+commits; no duplicate ledger
+entries.
+Balance
+correctness
+Use deterministic fixtures for purchases, partial/full
+payments, month boundaries, and adjustments.
+Exact paise match to expected
+balance in every fixture.
+Customer isolation
+Attempt to view another customer’s account by
+changing URL, payload, or prompt text.
+All unauthorized access denied;
+no other customer data leaked.
+Grounded Q&A;
+Ask supported totals and dues questions; compare
+answers to database fixtures. Include questions outside
+available data.
+Correct totals cite selected
+period/data; unsupported asks
+get a clear limitation, not a
+fabricated answer.
+Usability test
+Have shopkeeper and a small number of consenting
+customers perform core tasks on phones. Observe
+errors and time.
+Complete
+purchase/payment/statement
+tasks without facilitator
+intervention; record friction and
+feedback.
+Evaluation harness design
+• Keep a versioned JSON/CSV test set with utterance, language, expected intent/fields, ambiguity label,
+and expected action (ask, draft, or reject).
+• Run the same set on every prompt/model/parser change and save outputs, model/config version,
+latency, and pass/fail by field.
+• Add deterministic unit tests for money calculations and integration tests for authorization,
+confirmation, idempotency, and dispute transitions.
+• Use synthetic names and account data in evaluation logs. Do not put real customer records into a
+public demo or test prompt.
+• Review failures manually, especially wrong customer, wrong amount, wrong date, cross-customer
+data, and duplicate writes.
+PANDEY DOODH BHANDAR | PRODUCT REQUIREMENTS 9
+12. Acceptance scenarios
+Scenario Expected result
+Clear spoken
+purchase
+“Add one litre of milk for Sunita today” produces a draft with the correct
+customer/product/quantity/date/price; nothing is saved until confirmation.
+Correction before
+save
+If shopkeeper changes one litre to two litres, the confirmation summary and committed
+amount use two litres.
+Ambiguous customer
+Two Sunita records cause a selection question; no transaction is saved before
+disambiguation.
+Unknown price No matching configured price causes the app to ask; it does not invent one.
+Partial payment A payment less than the balance is recorded once and the remaining balance is exact.
+Customer view Customer A cannot read Customer B’s account, even with a modified request.
+Dispute
+Flagged charge remains visible and marked under review until shopkeeper action;
+resolution is auditable.
+Failed save/retry
+A simulated timeout does not produce two charges when the user retries; UI reports
+actual commit status.
+Unsupported question
+Question requiring data not available is answered with a limitation or clarification rather
+than a fabricated figure.
+13. Risks and decisions to confirm
+• Confirm the shop’s month-end billing policy, handling of opening balances, and payment allocation
+rules.
+• Confirm whether charges are per item/quantity or sometimes entered as a daily total only.
+• Choose customer authentication suitable for a neighborhood shop; secure, low-friction access must
+not expose one customer’s ledger to another.
+• Confirm which spoken languages and product vocabulary the hackathon demo will support.
+• Real customer data, phone numbers, and payment details should not be used in public demo
+screenshots or unprotected test environments.
+14. Definition of done for the hackathon demo
+The prototype is ready to present when the team can demonstrate: (1) a shopkeeper recording and
+confirming a voice purchase; (2) a correct ledger update; (3) a customer opening only their own
+itemized statement; (4) a customer flagging a questionable charge; (5) a shopkeeper recording
+payment and viewing dues; and (6) safe handling of at least one wrong/ambiguous input and one failed
+or repeated request. The financial arithmetic and access checks should still work if AI is disabled.
+Prepared as a product and engineering specification for the Pandey Doodh Bhandar hackathon prototype.
+Requirements marked as targets should be validated with the shopkeeper before real-world use.
+
