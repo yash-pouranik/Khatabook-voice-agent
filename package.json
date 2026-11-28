@@ -7,7 +7,8 @@
     "dev:voice": "node --env-file=.env.local server/voice.mjs",
     "build": "next build",
     "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:harness": "node --experimental-strip-types --test harness/*.test.mjs"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",

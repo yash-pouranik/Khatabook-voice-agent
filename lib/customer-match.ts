@@ -22,6 +22,16 @@ function similarity(left: string, right: string) {
   return 1 - previous[right.length] / Math.max(left.length, right.length);
 }
 
+export function explicitlyRequestsNewCustomer(text: string) {
+  return /(?:\b(?:add|create|new)\s+(?:a\s+)?customer\b|\bcustomer\s+(?:add|create|banao|jodo)\b|\bnaya\s+(?:customer|grahak)\b|\b(?:customer|grahak)\s+(?:add|banao|jodo)\b|नया\s+(?:ग्राहक|कस्टमर)|नया\s+ग्राहक\s+(?:बनाओ|जोड़ो)|ग्राहक\s+(?:जोड़ो|बनाओ))/iu.test(text);
+}
+
+export function customerNameFromTranscript(text: string) {
+  const match = text.match(/(.+?)\s+(?:ke|ki)\s+(?:khate|khata|account)\b/i);
+  if (!match?.[1]) return "";
+  return match[1].replace(/^(?:aaj|kal|today|yesterday|mere|hamare|please|ab)\s+/i, "").trim().split(/\s+/).slice(-3).join(" ");
+}
+
 export function rankCustomers<T extends CustomerMatchInput>(query: string, customers: T[]): RankedCustomer<T>[] {
   const normalizedQuery = normalize(query);
   const queryWords = normalizedQuery.split(" ").filter(word => word.length >= 3 && !ignoredWords.has(word));

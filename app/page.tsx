@@ -21,7 +21,8 @@ import PendingItems from "./pending";
 import { ManageCustomer, ManageProducts } from "./manage";
 import { cacheSnapshot, clearSnapshot, loadSnapshot, pendingWrites, queueWrite, removePending } from "@/lib/offline";
 import { postLedger } from "@/lib/financial";
-import { rankCustomers } from "@/lib/customer-match";
+import { customerNameFromTranscript, explicitlyRequestsNewCustomer, rankCustomers } from "@/lib/customer-match";
+import { matchCatalogProducts, normalizeUnit } from "@/lib/product-match";
 
 type Customer = { id: string; code: string; name: string; locality: string; start_date: string; active: boolean };
 type Product = { id: string; name: string; unit: string; aliases?: string[]; price_paise: number; active: boolean };
@@ -614,8 +615,13 @@ export default function Home() {
               confirmedVoiceCustomer.current = null;
               return;
             }
-            const spokenCustomer = parsed.spokenCustomerName || parsed.customerName;
-            const customerCandidates = rankCustomers(spokenCustomer, liveData.customers.filter(c => c.active));
+            const transcriptCustomer = customerNameFromTranscript(result.text);
+            const extractedCustomer = parsed.spokenCustomerName || parsed.customerName;
+            const extractedCandidates = rankCustomers(extractedCustomer, liveData.customers.filter(c => c.active));
+            const transcriptCandidates = transcriptCustomer ? rankCustomers(transcriptCustomer, liveData.customers.filter(c => c.active)) : [];
+            const useTranscriptFallback = transcriptCandidates.length > 0 && (!extractedCandidates.length || transcriptCandidates[0].score > extractedCandidates[0].score);
+            const spokenCustomer = useTranscriptFallback ? transcriptCustomer : extractedCustomer || transcriptCustomer;
+            const customerCandidates = useTranscriptFallback ? transcriptCandidates : extractedCandidates;
             let matches = customerCandidates.filter(match => match.exact).map(match => match.customer);
             const confirmedId = confirmedVoiceCustomer.current;
             if (confirmedId) {
@@ -649,18 +655,17 @@ export default function Home() {
               return;
             }
             if (matches.length === 1) voiceCustomer.current = { id: matches[0].id, name: matches[0].name };
-            const normalizeProduct = (value: string) => value.normalize("NFKC").toLocaleLowerCase("hi-IN").replace(/[\s\p{P}\p{S}]+/gu, "");
-            const spokenItem = normalizeProduct(parsed.item);
-            const productMatches = liveData.products.filter(p => p.active && [p.name, ...(p.aliases || [])].some(label => normalizeProduct(label) === spokenItem));
-            const fuzzyProducts = parsed.intent === "charge" && spokenItem ? liveData.products.filter(p => p.active && [p.name, ...(p.aliases || [])].some(label => { const normalized = normalizeProduct(label); return normalized.length >= 2 && (normalized.includes(spokenItem) || spokenItem.includes(normalized)); })) : [];
-            if (parsed.intent === "charge" && !selectedVoiceProduct.current && (productMatches.length > 1 || (!productMatches.length && fuzzyProducts.length))) {
-              const candidates = productMatches.length > 1 ? productMatches : fuzzyProducts;
-              setProductChoices(candidates.slice(0, 6));
+            const toolProducts = Array.isArray(parsed.productMatches) ? parsed.productMatches as Product[] : [];
+            const catalogForTurn = toolProducts.length ? toolProducts : liveData.products;
+            const productMatches = parsed.intent === "charge" ? matchCatalogProducts(catalogForTurn, parsed.item, result.text) : [];
+            if (parsed.intent === "charge" && !selectedVoiceProduct.current && productMatches.length > 1) {
+              setProductChoices(productMatches.slice(0, 6).map(match => ({ ...match.product, active: match.product.active !== false })));
               replyToVoice("कौन सा सामान? स्क्रीन पर नाम, इकाई और तय कीमत देखकर चुनिए।", false);
               return;
             }
-            const product = selectedVoiceProduct.current || (productMatches.length === 1 ? productMatches[0] : undefined);
+            const product = selectedVoiceProduct.current || (productMatches.length === 1 ? productMatches[0].product : undefined);
             if (product) selectedVoiceProduct.current = null;
+            const itemName = product?.name || parsed.item;
             if (parsed.intent === "balance" || parsed.intent === "payment") {
               if (matches.length !== 1 || parsed.ledger === "unknown") {
                 replyToVoice("कृपया ग्राहक का नाम और खाता या उधार बताइए।");
@@ -710,10 +715,16 @@ export default function Home() {
             }
             if (matches.length > 1) { replyToVoice("एक से ज़्यादा ग्राहक मिले हैं। कृपया इलाका या ग्राहक आई डी बताइए।"); return; }
             if (matches.length === 0) {
-              setCustomerForm(previous => ({ ...previous, name: parsed.spokenCustomerName || parsed.customerName }));
-              setDialog("customer");
-              voiceConversation.current.push("No customer matched. Keep the original financial task while the shopkeeper creates this customer explicitly.");
-              replyToVoice("Yeh customer nahi mila. Add customer form mein ID, locality aur Khata start date bhariye, phir main isi entry ko aage badhaunga.", false);
+              const requestedName = spokenCustomer;
+              if (explicitlyRequestsNewCustomer(result.text)) {
+                setCustomerForm(previous => ({ ...previous, name: requestedName }));
+                setDialog("customer");
+                voiceConversation.current.push("The shopkeeper explicitly requested a new customer. Keep the original financial task while they complete customer creation.");
+                replyToVoice("Naya customer add karne ke liye form khol raha hoon. ID, locality aur Khata start date bhar dein.", false);
+              } else {
+                voiceConversation.current.push(`Could not resolve the spoken customer name ${requestedName || ""}. Do not create a customer automatically. Ask for the saved full name or ID, or wait for an explicit new-customer request.`);
+                replyToVoice("Is naam se saved customer confirm nahi hua. Kripya poora naam ya customer ID batayein. Naya customer banana ho to saaf boliye: naya customer add karo.");
+              }
               return;
             }
             if (parsed.intent === "correction") {
@@ -733,22 +744,23 @@ export default function Home() {
             }
             if (parsed.ledger === "unknown") { replyToVoice("यह मासिक खाता है या उधार?"); return; }
             if (!/^\d{4}-\d{2}-\d{2}$/.test(parsed.date)) { replyToVoice("यह एंट्री किस तारीख की है? आज की है तो आज बोलिए।"); return; }
-            if (!parsed.item) { replyToVoice("किस सामान के लिए है?"); return; }
+            if (!itemName) { replyToVoice("किस सामान के लिए है?"); return; }
             if (!(parsed.quantity > 0)) { replyToVoice("कितनी मात्रा है?"); return; }
             const unit = parsed.unit || product?.unit || "";
             if (!unit) { replyToVoice("मात्रा की इकाई क्या है?"); return; }
+            if (product && parsed.unit && normalizeUnit(parsed.unit) !== normalizeUnit(product.unit)) { replyToVoice(`${product.name} ki saved unit ${product.unit} hai. Kya isi unit mein entry karni hai?`); return; }
             const quantityMilli = Math.round(parsed.quantity * 1000);
             const quotedAmount = Math.round(parsed.amountRupees * 100);
-            const unitPricePaise = quotedAmount > 0 ? Math.round(quotedAmount * 1000 / quantityMilli) : product && product.unit.toLowerCase() === unit.toLowerCase() ? product.price_paise : 0;
+            const unitPricePaise = quotedAmount > 0 ? Math.round(quotedAmount * 1000 / quantityMilli) : product && normalizeUnit(product.unit) === normalizeUnit(unit) ? product.price_paise : 0;
             if (!unitPricePaise) { replyToVoice("इसकी कीमत कितने रुपये है?"); return; }
             const amountPaise = Math.round(quantityMilli * unitPricePaise / 1000);
             if (quotedAmount > 0 && amountPaise !== quotedAmount) { replyToVoice("राशि और मात्रा मेल नहीं खा रही। कृपया कुल कीमत और मात्रा दोबारा बताइए।"); return; }
             const date = /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : today();
-            const summary = `${matches[0].name}, ${matches[0].locality || matches[0].code}, के ${parsed.ledger === "khata" ? "मासिक खाते" : "उधार"} में ${displayDate(date)} को ${parsed.quantity} ${unit} ${parsed.item} के ${amountPaise / 100} रुपये जोड़ूँ? हाँ या नहीं बोलिए।`;
-            const payload = { action: "entry", id: crypto.randomUUID(), customerId: matches[0].id, ledger: parsed.ledger, businessDate: date, item: parsed.item, productId: product?.id || null, quantityMilli, unit, unitPricePaise, amountPaise, entryMethod: "voice" };
+            const summary = `${matches[0].name}, ${matches[0].locality || matches[0].code}, के ${parsed.ledger === "khata" ? "मासिक खाते" : "उधार"} में ${displayDate(date)} को ${parsed.quantity} ${unit} ${itemName} के ${amountPaise / 100} रुपये जोड़ूँ? हाँ या नहीं बोलिए।`;
+            const payload = { action: "entry", id: crypto.randomUUID(), customerId: matches[0].id, ledger: parsed.ledger, businessDate: date, item: itemName, productId: product?.id || null, quantityMilli, unit, unitPricePaise, amountPaise, entryMethod: "voice" };
             voicePending.current = { summary, payload };
             setSelected(matches[0].id);
-            setDraft({ id: String(payload.id), customerId: matches[0].id, ledger: parsed.ledger, businessDate: date, item: parsed.item, productId: product?.id || null, quantity: String(quantityMilli / 1000), unit, unitPrice: String(unitPricePaise / 100), entryMethod: "voice" });
+            setDraft({ id: String(payload.id), customerId: matches[0].id, ledger: parsed.ledger, businessDate: date, item: itemName, productId: product?.id || null, quantity: String(quantityMilli / 1000), unit, unitPrice: String(unitPricePaise / 100), entryMethod: "voice" });
             setConfirm(true);
             setDialog("entry");
             setVoiceStatus("reviewing"); setVoiceDraft(voicePending.current);
