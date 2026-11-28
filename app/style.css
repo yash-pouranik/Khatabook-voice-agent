@@ -1,4 +1,4 @@
-:root { color-scheme: light; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #101114; background: #fff; }
+:root { color-scheme: light; font-family: Garet, 'Avenir Next', 'Montserrat', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #101114; background: #fff; }
 * { box-sizing: border-box; }
 html { min-height: 100%; -webkit-text-size-adjust: 100%; }
 body { margin: 0; min-height: 100vh; min-height: 100dvh; }
@@ -23,6 +23,23 @@ button, [role="button"] { touch-action: manipulation; }
 .orb.listening { animation:pulse 1.4s ease-in-out infinite; box-shadow:0 0 0 9px #10111412,0 0 0 18px #10111408; }
 @keyframes pulse { 50% { transform:scale(1.04); box-shadow:0 0 0 14px #10111414,0 0 0 28px #10111408; } }
 .voice-center { text-align:center; padding:clamp(16px, 7vh, 56px) 0 18px; }
+.voice-shell { height:100dvh; min-height:0; overflow:hidden; display:flex; flex-direction:column; padding:env(safe-area-inset-top) 14px calc(68px + env(safe-area-inset-bottom)); }
+.voice-shell .top { flex:0 0 58px; height:58px; margin:0 -14px 10px; padding:0 14px; }
+.voice-shell .brand { font-size:20px; }
+.voice-shell .voice-center { flex:1; min-height:0; display:flex; padding:0 0 70px; text-align:left; }
+.conversation-panel { flex:1; min-height:0; display:flex; flex-direction:column; gap:8px; overflow:hidden; padding:12px; border:1px solid #dedee2; border-radius:24px; background:#f0f0f2; }
+.voice-status-inline { flex:0 0 28px; display:flex; align-items:center; gap:8px; padding:0 4px; color:#51525a; font-size:12px; font-weight:700; }
+.voice-status-inline .voice-state-icon { width:22px; height:22px; flex-basis:22px; border-radius:50%; }
+.voice-status-inline .voice-state-icon svg { font-size:15px; }
+.chat-attachment { flex:0 0 auto; width:min(94%,520px); margin:4px 0 4px auto; border-radius:18px !important; background:#fff; }
+.chat-attachment .MuiCardContent-root { padding:12px 14px; }
+.chat-attachment .MuiCardContent-root:last-child { padding-bottom:12px; }
+.chat-review { border-color:#c8c0b2; }
+.voice-shell .orb { position:fixed; z-index:12; left:50%; bottom:calc(68px + env(safe-area-inset-bottom)); transform:translateX(-50%); width:58px; height:58px; margin:0; display:grid; place-items:center; border:1px solid #050505; color:#fff; background:#101114; box-shadow:0 8px 24px #10111430; }
+.voice-shell .orb svg { width:26px; height:26px; }
+.voice-shell .orb:hover { transform:translateX(-50%) translateY(-2px); }
+.voice-shell .orb.listening { animation:voice-mic-pulse 1.4s ease-in-out infinite; }
+@keyframes voice-mic-pulse { 50% { transform:translateX(-50%) scale(1.05); box-shadow:0 0 0 9px #10111412,0 0 0 18px #10111408; } }
 .voice-center h1 { font-size:clamp(27px,7vw,36px); margin:0; }
 .voice-center p { font-size:20px; color:#777f88; margin:8px 0 20px; }
 .voice-state { width:min(100%,440px); min-height:72px; margin:0 auto 18px; padding:13px 16px; display:flex; align-items:center; gap:13px; text-align:left; border:1px solid #e9eaed; border-radius:18px; background:#fff; transition:border-color .2s ease,transform .2s ease; }
@@ -39,6 +56,7 @@ button, [role="button"] { touch-action: manipulation; }
 .voice-state-error .voice-state-icon { color:#c43f32; background:#fff0ee; }
 @keyframes status-pulse { to { transform:scale(.92); opacity:.7; } }
 .chat-thread { width:min(100%,560px); max-height:min(38dvh,360px); min-height:92px; margin:10px auto 18px; padding:6px 2px 12px; display:flex; flex-direction:column; gap:10px; overflow-y:auto; overscroll-behavior:contain; scroll-behavior:smooth; text-align:left; }
+.voice-shell .chat-thread { flex:1; width:100%; min-height:0; max-height:none; margin:0; padding:2px 2px 8px; gap:9px; scroll-behavior:auto; scrollbar-width:thin; scrollbar-color:#c4c4c9 transparent; }
 .chat-row { width:100%; display:flex; }
 .chat-row.shopkeeper { justify-content:flex-end; }
 .chat-bubble { max-width:min(84%,440px); padding:12px 16px; border-radius:19px; line-height:1.5; overflow-wrap:anywhere; animation:message-in .18s ease-out both; }
@@ -73,9 +91,10 @@ main[aria-busy="true"] button { pointer-events:none; opacity:.58; cursor:wait; }
 .MuiCard-root { border-color:#e6e7ea; }
 .nav .Mui-selected::after { content:""; position:absolute; top:4px; left:calc(50% - 13px); width:26px; height:3px; border-radius:99px; background:#101114; }
 @media (max-height: 720px) {
-  .voice-center { padding-top:12px; }
-  .orb { width:min(43vw,220px); height:min(43vw,220px); margin:8px auto 14px; }
-  .voice-action { margin:12px auto; }
+  .voice-shell .top { flex-basis:52px; height:52px; }
+  .voice-shell .conversation-panel { padding:9px; }
+  .voice-shell .voice-center { padding-bottom:66px; }
+  .voice-shell .orb { width:54px; height:54px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior:auto !important; animation-duration:0.01ms !important; animation-iteration-count:1 !important; transition-duration:0.01ms !important; }
