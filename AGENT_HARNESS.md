@@ -8,7 +8,8 @@ The voice relay sends live audio to Sarvam Saaras and passes the final transcrip
 - latest transcript;
 - up to 4,000 characters of recent conversation;
 - confirmed customer identity only after the server validates its ID against an active saved customer;
-- up to 200 active catalog products with IDs, names, aliases, units and prices.
+- up to 200 active catalog products with IDs, names, aliases, units and prices;
+- the active customer-creation workflow and non-sensitive name/locality form draft, when applicable.
 
 The interpreter uses GPT-6 Luna, strict structured output, an allowlist of read/search tools, and a 15-model-turn safety ceiling. The ceiling is a maximum, not a target. Customer search gates customer-specific tools. The prompt requires product lookup on charges, while application-side matching independently resolves the original transcript against the catalog, so a missing model tool call cannot cause the app to ask for saved product facts. Tool execution remains sequential because identity resolution gates later customer-specific reads and route tools currently share per-run grounded-result state. This is multi-step tool use, not parallel calls.
 
@@ -23,6 +24,7 @@ The Agents SDK documents that `toolChoice: "required"` requires a tool call but 
 5. The application validates all required fields and displays exact customer, ledger, date, item, quantity, unit and total. Only explicit confirmation reaches the ledger endpoint.
 6. The ledger endpoint remains authoritative for authorization, idempotency, paise arithmetic, conflict detection and receipt acknowledgment.
 7. When a charge needs customer confirmation, keep the typed parse and original transcript in a pending task. “Yes” binds the chosen customer to that task and opens its financial review; it must not ask the shopkeeper to repeat the product, quantity or date. Keep the confirmed customer on pronoun/follow-up turns and switch only when another customer is explicitly named. A non-answer during financial review leaves the exact review intact.
+8. Route greetings, ordinary questions and capability questions to `chat`, with a concise answer in the user's language. Route explicit customer-creation requests and active creation follow-ups to `customer_create`; carry spoken name/locality into the existing form. The interpreter cannot create records or collect a PIN in conversation. The form and acknowledged save remain authoritative. Ordinary chat must not clear a pending financial review.
 
 ## Model instructions
 
@@ -45,6 +47,9 @@ Each completed run logs only model name, number of model turns, tool names, inte
 | Product spoken with a unit that conflicts with the saved unit | Ask one focused unit clarification; do not silently change the catalog unit. |
 | Confirmed customer followed by “aaj ka doodh likho” | Carry only the validated confirmed customer forward; retain product/date/ledger checks. |
 | “Naya customer add karo” | Open guided creation; preserve the pending bookkeeping task. |
+| “Tum naya grahak bana sakte ho?” / “Kaun kaun se tools chala sakte ho?” | Answer naturally as a capability/help question; do not show an entry error or open a form unless the shopkeeper explicitly asks to add a customer. |
+| “Ek naya customer jiska naam Rajat Pauranik hai, jo Pandarinath, Indore se hai” | Open customer form with name/locality filled, ask for required remaining form fields, and do not claim it is saved. |
+| Monthly dues question | Use the grounded count/total, say a readable month, preview up to three returned customer names and amounts, then offer more. |
 | Similar but unresolved name, with no creation request | Ask for saved full name or ID; do not create. |
 | Repeat “haan” / duplicate tool result / max turns reached | One active turn is handled once; no save before explicit review confirmation; return a recoverable clarification/error. |
 
