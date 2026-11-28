@@ -80,6 +80,14 @@ CREATE TABLE IF NOT EXISTS login_attempts (
   attempts integer NOT NULL DEFAULT 0,
   expires_at timestamptz NOT NULL
 );
+CREATE TABLE IF NOT EXISTS financial_drafts (
+  id uuid PRIMARY KEY,
+  payload jsonb NOT NULL,
+  committed_result jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL DEFAULT now() + interval '7 days'
+);
+ALTER TABLE financial_drafts ADD COLUMN IF NOT EXISTS committed_result jsonb;
 `;
 
 export async function db() {

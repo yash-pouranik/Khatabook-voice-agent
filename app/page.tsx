@@ -15,6 +15,7 @@ import Statement from "./statement";
 import PendingItems from "./pending";
 import { ManageCustomer, ManageProducts } from "./manage";
 import { cacheSnapshot, clearSnapshot, loadSnapshot, pendingWrites, queueWrite, removePending } from "@/lib/offline";
+import { postLedger } from "@/lib/financial";
 
 type Customer = { id: string; code: string; name: string; locality: string; start_date: string; active: boolean };
 type Product = { id: string; name: string; unit: string; price_paise: number; active: boolean };
@@ -28,8 +29,8 @@ type Draft = { id: string; customerId: string; ledger: "khata" | "udhar" | ""; b
 const emptyData: Data = { customers: [], products: [], entries: [], payments: [], allocations: [], audit: [] };
 const money = (paise: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(paise / 100);
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-const displayDate = (s: string) => new Date(s.slice(0, 10) + "T12:00:00+05:30").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
-const formatMonth = (s: string) => new Date(s + "-01T12:00:00+05:30").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+const displayDate = (s: string) => new Date(s.slice(0, 10) + "T12:00:00+05:30").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
+const formatMonth = (s: string) => new Date(s + "-01T12:00:00+05:30").toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "Asia/Kolkata" });
 const parseRupees = (value: string) => Math.round(Number(value) * 100);
 const newDraft = (): Draft => ({ id: crypto.randomUUID(), customerId: "", ledger: "khata", businessDate: today(), item: "", productId: null, quantity: "1", unit: "item", unitPrice: "", entryMethod: "manual" });
 
@@ -61,10 +62,14 @@ export default function Home() {
   const [correction, setCorrection] = useState({ amount: "", reason: "" });
   const [transcript, setTranscript] = useState("");
   const [voiceReply, setVoiceReply] = useState("");
+  const [voiceDraft, setVoiceDraft] = useState<{ payload: Record<string, unknown>; summary: string } | null>(null);
   const [listening, setListening] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
+  const [online, setOnline] = useState(true);
   const voiceRef = useRef<{ socket: WebSocket; stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode } | null>(null);
   const voiceConversation = useRef<string[]>([]);
+  const voicePending = useRef<{ payload: Record<string, unknown>; summary: string } | null>(null);
+  const voiceCustomer = useRef<{ id: string; name: string } | null>(null);
 
   function replyToVoice(text: string, continueListening = true) {
     setVoiceReply(text);
@@ -76,12 +81,35 @@ export default function Home() {
       window.speechSynthesis.speak(utterance);
     }
   }
+  async function speakSavedBalance(payload: Record<string, unknown>) {
+    try {
+      const latest = await api("/api/ledger") as Data;
+      const customerId = String(payload.customerId);
+      const kind = payload.ledger === "udhar" ? "udhar" : "khata";
+      const period = typeof payload.period === "string" ? payload.period : undefined;
+      const dues = latest.entries.filter(entry => entry.customer_id === customerId && entry.ledger === kind && (!period || entry.period === period)).reduce((sum, entry) => sum + entry.amount_paise, 0);
+      const paid = latest.payments.filter(payment => payment.customer_id === customerId && payment.ledger === kind && (!period || payment.period === period)).reduce((sum, payment) => sum + payment.amount_paise, 0);
+      const name = latest.customers.find(person => person.id === customerId)?.name || "ग्राहक";
+      const label = kind === "khata" ? `${period ? formatMonth(period) : "कुल खाते"} का` : "उधार का";
+      replyToVoice(`${name} ${label} बाकी ${money(dues - paid)} रुपये है।`, false);
+    } catch {
+      replyToVoice("जी, हिसाब सेव हो गया। बकाया देखने के लिए खाता खोलिए।", false);
+    }
+  }
 
   const refresh = useCallback(async () => {
     try { const latest = await api("/api/ledger"); setData(latest); await cacheSnapshot(latest); } catch (e) { setMessage((e as Error).message); }
   }, []);
   useEffect(() => {
     if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js");
+    setOnline(navigator.onLine);
+    const onlineNow = () => setOnline(true);
+    const offlineNow = () => setOnline(false);
+    window.addEventListener("online", onlineNow);
+    window.addEventListener("offline", offlineNow);
+    return () => { window.removeEventListener("online", onlineNow); window.removeEventListener("offline", offlineNow); };
+  }, []);
+  useEffect(() => {
     api("/api/auth").then(({ session }: { session: Session | null }) => { setSession(session); if (session) { sessionStorage.setItem("khata_active_role", session.role); refresh(); } else { sessionStorage.removeItem("khata_active_role"); } }).catch(async () => {
       const cached = await loadSnapshot<Data>();
       if (cached && sessionStorage.getItem("khata_active_role") === "shopkeeper") { setData(cached); setSession({ role: "shopkeeper" }); }
@@ -96,7 +124,7 @@ export default function Home() {
       if (!navigator.onLine) return;
       for (const item of pending) {
         try {
-          const result = await api("/api/ledger", item);
+          const result = await postLedger(item);
           if (result.conflict) { setMessage("Udhar repayment needs a fresh review before syncing."); break; }
           await removePending(item.id);
         } catch { break; }
@@ -112,7 +140,21 @@ export default function Home() {
   const customerPayments = data.payments.filter(p => p.customer_id === selected);
   const ledger = tab === 2 ? "udhar" : "khata";
   const balance = useCallback((id: string, kind: "khata" | "udhar", period?: string) => data.entries.filter(e => e.customer_id === id && e.ledger === kind && (!period || e.period === period)).reduce((sum, e) => sum + e.amount_paise, 0) - data.payments.filter(p => p.customer_id === id && p.ledger === kind && (!period || p.period === period)).reduce((sum, p) => sum + p.amount_paise, 0), [data]);
-  const months = [...new Set(customerEntries.filter(e => e.ledger === "khata").map(e => e.period).filter((s): s is string => !!s))].sort().reverse();
+  const months = (() => {
+    const recorded = customerEntries.filter(e => e.ledger === "khata").map(e => e.period).filter((s): s is string => !!s);
+    if (customer) {
+      const start = customer.start_date.slice(0, 7);
+      const end = today().slice(0, 7);
+      let cursor = start;
+      while (cursor <= end && recorded.length < 240) {
+        if (!recorded.includes(cursor)) recorded.push(cursor);
+        const [year, monthNumber] = cursor.split("-").map(Number);
+        const next = new Date(Date.UTC(year, monthNumber, 1));
+        cursor = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}`;
+      }
+    }
+    return [...new Set(recorded)].sort().reverse();
+  })();
   const visibleCustomers = data.customers.filter(c => `${c.name} ${c.code} ${c.locality}`.toLowerCase().includes(search.toLowerCase()));
   const lineItems = customerEntries.filter(e => e.ledger === ledger && (ledger === "udhar" || !month || e.period === month));
   const linePayments = customerPayments.filter(p => p.ledger === ledger && (ledger === "udhar" || !month || p.period === month));
@@ -136,7 +178,7 @@ export default function Home() {
   }
   async function save(body: unknown) {
     try {
-      const result = await api("/api/ledger", body);
+      const result = await postLedger(body);
       if (result.conflict) { setPaymentAllocations(result.allocations); setMessage("Udhar repayment split ready. Review it and confirm again."); return result; }
       await refresh();
       setDialog(null); setConfirm(false);
@@ -148,7 +190,7 @@ export default function Home() {
         setPendingCount((await pendingWrites()).length);
         setDialog(null); setConfirm(false);
         setMessage("Pending sync");
-        return;
+        return { pending: true };
       }
       setMessage((e as Error).message);
     }
@@ -193,6 +235,29 @@ export default function Home() {
     voiceRef.current = null;
     setListening(false);
   }
+  function editVoiceDraft() {
+    const action = voicePending.current;
+    if (!action) return;
+    voicePending.current = null;
+    setVoiceDraft(null);
+    const payload = action.payload;
+    setSelected(String(payload.customerId));
+    const kind = payload.ledger === "udhar" ? 2 : 1;
+    setTab(kind);
+    setMonth(typeof payload.period === "string" ? payload.period : null);
+    if (payload.action === "entry") {
+      const quantityMilli = Number(payload.quantityMilli);
+      const unitPricePaise = Number(payload.unitPricePaise);
+      setDraft({ id: String(payload.id), customerId: String(payload.customerId), ledger: payload.ledger === "udhar" ? "udhar" : "khata", businessDate: String(payload.businessDate), item: String(payload.item), productId: typeof payload.productId === "string" ? payload.productId : null, quantity: String(quantityMilli / 1000), unit: String(payload.unit), unitPrice: String(unitPricePaise / 100), entryMethod: "voice" });
+      setConfirm(false);
+      setDialog("entry");
+    } else {
+      setPayment({ id: String(payload.id), amount: String(Number(payload.amountPaise) / 100), mode: payload.mode === "online" ? "online" : "cash", date: String(payload.businessDate) });
+      setPaymentAllocations(Array.isArray(payload.expectedAllocations) ? payload.expectedAllocations as { entryId: string; amountPaise: number }[] : []);
+      setDialog("payment");
+    }
+    setVoiceReply("Details badal kar nayi confirmation dein.");
+  }
   async function startVoice() {
     if (listening) { stopVoice(); return; }
     try {
@@ -202,8 +267,11 @@ export default function Home() {
       const context = new AudioContext();
       const source = context.createMediaStreamSource(stream);
       const processor = context.createScriptProcessor(4096, 1, 1);
+      const silentGain = context.createGain();
+      silentGain.gain.value = 0;
       source.connect(processor);
-      processor.connect(context.destination);
+      processor.connect(silentGain);
+      silentGain.connect(context.destination);
       voiceRef.current = { socket, stream, context, processor };
       setTranscript("");
       setListening(true);
@@ -229,36 +297,92 @@ export default function Home() {
         if (result.event === "transcript.final") {
           stopVoice();
           setTranscript(result.text);
+          if (voicePending.current) {
+            const answer = result.text.trim().toLowerCase().replace(/[।.!?,]/g, "").trim();
+            if (/^(हाँ|हां|जी हाँ|जी हां|जी|haan|han|ha|yes|confirm|कन्फर्म|सही है|sahi hai|haan confirm|हाँ कन्फर्म|हां कन्फर्म|confirm karo)$/.test(answer)) {
+              const action = voicePending.current;
+              voicePending.current = null;
+              setVoiceDraft(null);
+              const saved = await save(action.payload);
+              if (saved?.conflict) {
+                replyToVoice("उधार की बाकी राशि बदल गई है। कृपया भुगतान दोबारा बताइए।", false);
+              } else if (saved?.pending) {
+                replyToVoice("एंट्री सेव होकर सिंक के लिए रुकी है।", false);
+              } else if (saved?.id) {
+                await speakSavedBalance(action.payload);
+              } else {
+                replyToVoice("हिसाब सेव नहीं हुआ। कृपया दोबारा कोशिश कीजिए।", false);
+              }
+              voiceConversation.current = [];
+              voiceCustomer.current = null;
+              return;
+            }
+            if (/^(नहीं|नही|नहीं रहने दो|रद्द|कैंसल|cancel|नहीं करो|nahin|nahi|नहीं कन्फर्म)$/.test(answer)) {
+              voicePending.current = null;
+              setVoiceDraft(null);
+              voiceConversation.current = [];
+              voiceCustomer.current = null;
+              replyToVoice("ठीक है, यह एंट्री रद्द कर दी।", false);
+              return;
+            }
+            voicePending.current = null;
+          }
           try {
             const parsed = await api("/api/interpret", { transcript: result.text, context: voiceConversation.current.join("\n").slice(-4000) });
             voiceConversation.current.push(result.text);
+            if (parsed.answer && (parsed.intent === "balance" || parsed.intent === "other")) {
+              replyToVoice(parsed.answer, false);
+              voiceConversation.current = [];
+              voiceCustomer.current = null;
+              return;
+            }
             let matches = data.customers.filter(c => c.active && c.name.toLowerCase().includes(parsed.customerName.toLowerCase()) && parsed.customerName);
             if (matches.length > 1) {
               const spoken = result.text.toLowerCase();
               const identified = matches.filter(c => (c.locality && spoken.includes(c.locality.toLowerCase())) || spoken.includes(c.code.toLowerCase()));
               if (identified.length === 1) matches = identified;
+              else if (voiceCustomer.current?.name.toLowerCase() === parsed.customerName.toLowerCase()) matches = matches.filter(c => c.id === voiceCustomer.current?.id);
             }
-            const product = data.products.find(p => p.name.toLowerCase() === parsed.item.toLowerCase());
+            if (matches.length === 1) voiceCustomer.current = { id: matches[0].id, name: parsed.customerName };
+            const product = data.products.find(p => p.active && p.name.toLowerCase() === parsed.item.toLowerCase());
             if (parsed.intent === "balance" || parsed.intent === "payment") {
               if (matches.length !== 1 || parsed.ledger === "unknown") {
                 replyToVoice("कृपया ग्राहक का नाम और खाता या उधार बताइए।");
                 setMessage("Customer aur Khata ya Udhar chunein.");
-                setTab(parsed.ledger === "udhar" ? 2 : 1);
                 return;
               }
-              setSelected(matches[0].id);
-              setTab(parsed.ledger === "udhar" ? 2 : 1);
+              if (parsed.intent === "payment" && !/^\d{4}-\d{2}-\d{2}$/.test(parsed.date)) { replyToVoice("भुगतान किस तारीख को मिला?"); return; }
               const period = /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date.slice(0, 7) : today().slice(0, 7);
-              setMonth(parsed.ledger === "khata" ? period : null);
               if (parsed.intent === "payment") {
-                setPayment({ id: crypto.randomUUID(), amount: parsed.amountRupees > 0 ? String(parsed.amountRupees) : "", mode: "cash", date: today() });
-                setPaymentAllocations([]);
-                setDialog("payment");
+                if (!(parsed.amountRupees > 0)) { replyToVoice("कितने रुपये मिले?"); return; }
+                if (parsed.paymentMode === "unknown") { replyToVoice("भुगतान कैश में मिला या ऑनलाइन?"); return; }
+                const amountPaise = Math.round(parsed.amountRupees * 100);
+                const allocations: { entryId: string; amountPaise: number }[] = [];
+                if (parsed.ledger === "udhar") {
+                  let remaining = amountPaise;
+                  const pending = await pendingWrites<{ expectedAllocations?: { entryId: string; amountPaise: number }[] }>();
+                  const lines = data.entries.filter(e => e.customer_id === matches[0].id && e.ledger === "udhar").sort((a, b) => a.business_date.localeCompare(b.business_date) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+                  for (const entry of lines) {
+                    const paid = data.allocations.filter(a => a.entry_id === entry.id).reduce((sum, a) => sum + a.amount_paise, 0);
+                    const pendingPaid = pending.flatMap(p => p.expectedAllocations || []).filter(a => a.entryId === entry.id).reduce((sum, a) => sum + a.amountPaise, 0);
+                    const applied = Math.min(remaining, Math.max(0, entry.amount_paise - paid - pendingPaid));
+                    if (applied) allocations.push({ entryId: entry.id, amountPaise: applied });
+                    remaining -= applied;
+                  }
+                  if (remaining > 0) { replyToVoice("राशि बकाया उधार से अधिक है। सही राशि बताइए।"); return; }
+                }
+                const date = /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : today();
+                const split = allocations.map(a => `${data.entries.find(e => e.id === a.entryId)?.item || "एंट्री"} ${a.amountPaise / 100} रुपये`).join(", ");
+                const summary = `${matches[0].name} के ${parsed.ledger === "khata" ? formatMonth(period) + " खाते" : "उधार"} में ${amountPaise / 100} रुपये ${parsed.paymentMode} भुगतान ${displayDate(date)} को दर्ज करूँ? ${split ? "बँटवारा " + split + "." : ""} हाँ या नहीं बोलिए।`;
+                voicePending.current = { summary, payload: { action: "payment", id: crypto.randomUUID(), customerId: matches[0].id, ledger: parsed.ledger, businessDate: date, period: parsed.ledger === "khata" ? period : null, amountPaise, mode: parsed.paymentMode, expectedAllocations: allocations } };
+                setVoiceDraft(voicePending.current);
+                replyToVoice(summary);
               } else {
                 const answer = (parsed.ledger === "khata" ? formatMonth(period) : "Udhar") + " baaki " + money(balance(matches[0].id, parsed.ledger, parsed.ledger === "khata" ? period : undefined));
                 setMessage(answer);
                 replyToVoice(answer, false);
                 voiceConversation.current = [];
+                voiceCustomer.current = null;
               }
               return;
             }
@@ -267,13 +391,40 @@ export default function Home() {
               setMessage("Baat samajh nahi aayi. Dobara boliye ya manual entry karein.");
               return;
             }
-            setDraft({ ...newDraft(), customerId: matches.length === 1 ? matches[0].id : "", ledger: parsed.ledger === "unknown" ? "" : parsed.ledger, item: parsed.item, productId: product?.id || null, quantity: parsed.quantity > 0 ? String(parsed.quantity) : "", unit: parsed.unit || product?.unit || "", unitPrice: parsed.amountRupees > 0 && parsed.quantity > 0 ? String(parsed.amountRupees / parsed.quantity) : product ? String(product.price_paise / 100) : "", businessDate: /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : today(), entryMethod: "voice" });
             if (matches.length > 1) { replyToVoice("एक से ज़्यादा ग्राहक मिले हैं। कृपया इलाका या ग्राहक आई डी बताइए।"); return; }
             if (matches.length === 0) { replyToVoice("ग्राहक नहीं मिला। कृपया ग्राहक का नाम बताइए।"); return; }
+            if (parsed.intent === "correction") {
+              if (!parsed.item) { replyToVoice("किस सामान की एंट्री सुधारनी है?"); return; }
+              const candidates = data.entries.filter(entry => entry.customer_id === matches[0].id && entry.item.toLowerCase().includes(parsed.item.toLowerCase()) && (!/^\d{4}-\d{2}-\d{2}$/.test(parsed.date) || entry.business_date.slice(0, 10) === parsed.date));
+              if (!candidates.length) { replyToVoice("उस सामान की एंट्री नहीं मिली। ग्राहक और सामान फिर से बताइए।"); return; }
+              if (candidates.length > 1) { replyToVoice("एक से ज़्यादा एंट्री मिलीं। सही तारीख और सामान बताइए।"); return; }
+              if (!(parsed.amountRupees > 0)) { replyToVoice("सही कुल रकम कितनी होनी चाहिए?"); return; }
+              if (!parsed.reason.trim()) { replyToVoice("इस सुधार का कारण बताइए।"); return; }
+              const target = candidates[0];
+              const nextAmount = Math.round(parsed.amountRupees * 100);
+              const summary = `${matches[0].name} की ${displayDate(target.business_date)} वाली ${target.item} एंट्री ${money(target.amount_paise)} से ${money(nextAmount)} करूँ? कारण: ${parsed.reason}. हाँ या नहीं बोलिए।`;
+              voicePending.current = { summary, payload: { action: "correction", entryId: target.id, newAmountPaise: nextAmount, reason: parsed.reason, customerId: target.customer_id, ledger: target.ledger, period: target.period } };
+              setVoiceDraft(voicePending.current);
+              replyToVoice(summary);
+              return;
+            }
             if (parsed.ledger === "unknown") { replyToVoice("यह मासिक खाता है या उधार?"); return; }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(parsed.date)) { replyToVoice("यह एंट्री किस तारीख की है? आज की है तो आज बोलिए।"); return; }
             if (!parsed.item) { replyToVoice("किस सामान के लिए है?"); return; }
             if (!(parsed.quantity > 0)) { replyToVoice("कितनी मात्रा है?"); return; }
-            setDialog("entry");
+            const unit = parsed.unit || product?.unit || "";
+            if (!unit) { replyToVoice("मात्रा की इकाई क्या है?"); return; }
+            const quantityMilli = Math.round(parsed.quantity * 1000);
+            const quotedAmount = Math.round(parsed.amountRupees * 100);
+            const unitPricePaise = quotedAmount > 0 ? Math.round(quotedAmount * 1000 / quantityMilli) : product && product.unit.toLowerCase() === unit.toLowerCase() ? product.price_paise : 0;
+            if (!unitPricePaise) { replyToVoice("इसकी कीमत कितने रुपये है?"); return; }
+            const amountPaise = Math.round(quantityMilli * unitPricePaise / 1000);
+            if (quotedAmount > 0 && amountPaise !== quotedAmount) { replyToVoice("राशि और मात्रा मेल नहीं खा रही। कृपया कुल कीमत और मात्रा दोबारा बताइए।"); return; }
+            const date = /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : today();
+            const summary = `${matches[0].name}, ${matches[0].locality || matches[0].code}, के ${parsed.ledger === "khata" ? "मासिक खाते" : "उधार"} में ${displayDate(date)} को ${parsed.quantity} ${unit} ${parsed.item} के ${amountPaise / 100} रुपये जोड़ूँ? हाँ या नहीं बोलिए।`;
+            voicePending.current = { summary, payload: { action: "entry", id: crypto.randomUUID(), customerId: matches[0].id, ledger: parsed.ledger, businessDate: date, item: parsed.item, productId: product?.id || null, quantityMilli, unit, unitPricePaise, amountPaise, entryMethod: "voice" } };
+            setVoiceDraft(voicePending.current);
+            replyToVoice(summary);
           } catch (error) {
             setMessage((error as Error).message);
             setDraft({ ...newDraft(), entryMethod: "manual" });
@@ -295,8 +446,8 @@ export default function Home() {
   if (session.role === "customer") return <Statement customer={data.customers[0]} entries={data.entries} payments={data.payments} allocations={data.allocations} audit={data.audit} logout={logout} />;
 
   return <main className="shell">
-    <header className="top"><span className="brand">Pandey Doodh Bhandar</span><div>{pendingCount > 0 && <PendingItems customers={data.customers} entries={data.entries} onChange={() => { void pendingWrites().then(items => setPendingCount(items.length)); void refresh(); }} />}<Button onClick={logout} aria-label="Sign out"><LogoutIcon /></Button></div></header>
-    {tab === 0 && <section className="voice-center"><button className={`orb ${listening ? "listening" : ""}`} onClick={startVoice} aria-label={listening ? "Stop listening" : "Tap to speak"} /><h1>Pandey Doodh Bhandar</h1><p>Aaj ka hisaab boliye</p><div className="voice-action"><Button variant="outlined" size="large" onClick={startVoice} startIcon={<MicNoneIcon />}>{listening ? "Stop listening" : "Tap to speak"}</Button><Button onClick={() => openEntry("khata")}>Manual entry</Button></div>{transcript && <Card><CardContent>{transcript}{voiceReply && <p>{voiceReply}</p>}</CardContent></Card>}</section>}
+    <header className="top"><span className="brand">Pandey Doodh Bhandar</span><div className="toolbar">{session.role === "shopkeeper" && <Chip size="small" color={pendingCount || !online ? "warning" : "success"} label={pendingCount ? `${pendingCount} Pending sync` : online ? "Synced" : "Offline"} />}{pendingCount > 0 && <PendingItems customers={data.customers} entries={data.entries} onChange={() => { void pendingWrites().then(items => setPendingCount(items.length)); void refresh(); }} />}<Button onClick={logout} aria-label="Sign out"><LogoutIcon /></Button></div></header>
+    {tab === 0 && <section className="voice-center"><button className={`orb ${listening ? "listening" : ""}`} onClick={startVoice} aria-label={listening ? "Stop listening" : "Tap to speak"} /><h1>Pandey Doodh Bhandar</h1><p>Aaj ka hisaab boliye</p><div className="voice-action"><Button variant="outlined" size="large" onClick={startVoice} startIcon={<MicNoneIcon />}>{listening ? "Stop listening" : "Tap to speak"}</Button><Button onClick={() => openEntry("khata")}>Manual entry</Button></div>{(transcript || voiceReply) && <Card><CardContent><Typography>{transcript || (listening ? "Sun raha hoon…" : "")}</Typography>{voiceReply && <p>{voiceReply}</p>}</CardContent></Card>}{voiceDraft && <Card variant="outlined" sx={{ mt: 2, textAlign: "left" }}><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar" style={{ marginTop: 14 }}><Button variant="contained" onClick={async () => { const action = voicePending.current; if (!action) return; voicePending.current = null; setVoiceDraft(null); const saved = await save(action.payload); if (saved?.id) await speakSavedBalance(action.payload); else replyToVoice(saved?.pending ? "एंट्री सिंक के लिए रुकी है।" : "हिसाब सेव नहीं हुआ। कृपया दोबारा जाँचिए।", false); }}>Confirm</Button><Button onClick={editVoiceDraft}>Edit</Button><Button color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); voiceConversation.current = []; replyToVoice("ठीक है, यह एंट्री रद्द कर दी।", false); }}>Cancel</Button></div></CardContent></Card>}</section>}
     {(tab === 1 || tab === 2) && <section>{selected ? <><Button startIcon={<ArrowBackIcon />} onClick={() => { setSelected(null); setMonth(null); }}>Customers</Button><h1 className="page-title">{customer?.name}</h1><p className="muted">{customer?.locality || customer?.code} · {ledger === "khata" ? "Monthly Khata" : "Udhar"}</p>{customer && <ManageCustomer key={customer.id} customer={customer} save={save} />}<div className="summary"><span>{ledger === "khata" && month ? formatMonth(month) : ledger === "khata" ? "Total Khata" : "Total Udhar"} baaki</span><Typography variant="h4" fontWeight={800}>{money(balance(selected, ledger, month || undefined))}</Typography>{ledger === "khata" && month && <div>{balance(selected, ledger, month) === 0 ? "Paid" : linePayments.length ? "Part-paid" : "Unpaid"} · Total {money(lineItems.reduce((sum,e) => sum + e.amount_paise, 0))} · Paid {money(linePayments.reduce((sum,p) => sum + p.amount_paise, 0))}</div>}</div>{ledger === "khata" && <div className="toolbar"><Button variant={!month ? "contained" : "outlined"} size="small" onClick={() => setMonth(null)}>All</Button>{months.map(value => <Button key={value} variant={month === value ? "contained" : "outlined"} size="small" onClick={() => setMonth(value)}>{formatMonth(value)}</Button>)}</div>}<div className="toolbar" style={{ marginTop: 18 }}><Button variant="contained" startIcon={<AddIcon />} onClick={() => openEntry(ledger)}>Entry</Button><Button variant="outlined" onClick={() => { setPayment({ id: crypto.randomUUID(), amount: "", mode: "cash", date: today() }); setPaymentAllocations([]); setDialog("payment"); }}>Record payment</Button></div><h2 className="section">Entries</h2>{lineItems.length === 0 && <div className="empty"><strong>Koi entry nahi</strong><Button onClick={() => openEntry(ledger)}>Pehli entry jodein</Button></div>}{lineItems.map(e => <div className="ledger-line" key={e.id}><div><strong>{e.item}</strong><small className="muted">{displayDate(e.business_date)} · {e.quantity} {e.unit}</small>{e.review_status !== "clear" && <div className="pill">{e.review_status}</div>}<div><button className="small-action" onClick={() => { setTargetEntry(e); setCorrection({ amount: (e.amount_paise / 100).toFixed(2), reason: "" }); setDialog("correction"); }}>Correct / review</button></div></div><span className="amount">{money(e.amount_paise)}{ledger === "udhar" && <small className="muted" style={{display:"block"}}>Baaki {money(e.amount_paise - data.allocations.filter(a => a.entry_id === e.id).reduce((sum,a) => sum + a.amount_paise, 0))}</small>}</span></div>)}<h2 className="section">Payments</h2>{linePayments.map(p => <div className="ledger-line" key={p.id}><div><strong>{displayDate(p.business_date)}</strong><small className="muted">{p.mode} {p.period && "· " + formatMonth(p.period)}</small></div><span className="amount">−{money(p.amount_paise)}</span></div>)}</> : <><div className="toolbar" style={{ justifyContent: "space-between" }}><h1 className="page-title">{tab === 1 ? "Monthly Khata" : "Udhar"}</h1><Button onClick={() => setDialog("customer")} startIcon={<AddIcon />}>Customer</Button></div><p className="muted">{tab === 1 ? "Customer accounts" : "Alag udhar ledger"}</p><TextField className="search" fullWidth placeholder="Customer ka naam khojein" value={search} onChange={e => setSearch(e.target.value)} />{visibleCustomers.length === 0 && <div className="empty"><strong>Koi customer nahi mila</strong><Button onClick={() => setDialog("customer")}>Pehla customer jodein</Button></div>}{visibleCustomers.map(c => <button className="customer-row" key={c.id} onClick={() => { setSelected(c.id); setMonth(null); }}><span><strong>{c.name}</strong><small>{c.locality || c.code} · {tab === 1 ? "Monthly Khata" : "Udhar"}</small></span><span className="amount">{money(balance(c.id, ledger))} baaki <ChevronRightIcon sx={{ verticalAlign: "middle" }} /></span></button>)}</>}</section>}
     {tab === 3 && <History audit={data.audit} customers={data.customers} />}
     {tab === 1 && !selected && <ManageProducts products={data.products} save={save} />}<nav className="nav"><BottomNavigation showLabels value={tab} onChange={(_, value) => { setTab(value); setSelected(null); setMonth(null); setSearch(""); }}><BottomNavigationAction label="Voice" icon={<MicNoneIcon />} /><BottomNavigationAction label="Khata" icon={<MenuBookOutlinedIcon />} /><BottomNavigationAction label="Udhar" icon={<SavingsOutlinedIcon />} /><BottomNavigationAction label="History" icon={<HistoryIcon />} /></BottomNavigation></nav>

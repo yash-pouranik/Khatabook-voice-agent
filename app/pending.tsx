@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle } from "@mui/material";
 import { pendingWrites, queueWrite, removePending } from "@/lib/offline";
+import { postLedger } from "@/lib/financial";
 
 type Pending = { id: string; action: "entry" | "payment"; customerId: string; amountPaise: number; ledger: string; expectedAllocations?: { entryId: string; amountPaise: number }[] };
 type Customer = { id: string; name: string };
@@ -19,9 +20,7 @@ export default function PendingItems({ customers, entries, onChange }: { custome
   async function send(item: Pending) {
     setProblem("");
     try {
-      const response = await fetch("/api/ledger", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(item) });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Sync failed");
+      const result = await postLedger(item);
       if (result.conflict) { setConflict({ item, allocations: result.allocations }); return; }
       await removePending(item.id);
       await refresh();

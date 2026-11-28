@@ -41,8 +41,30 @@ export async function POST(request: Request) {
   const current = await session();
   if (current?.role !== "shopkeeper") return NextResponse.json({ error: "Shopkeeper access required" }, { status: 403 });
   try {
-    const body = await request.json();
+    let body = await request.json();
     const result = await transaction(async (client) => {
+      let confirmedDraftId: string | null = null;
+      async function finishFinancial(result: { id: string; alreadySaved?: boolean }) {
+        if (confirmedDraftId) await client.query("UPDATE financial_drafts SET committed_result=$1 WHERE id=$2", [result, confirmedDraftId]);
+        return result;
+      }
+      if (body.action === "prepare_financial") {
+        const input = z.object({ payload: z.record(z.string(), z.unknown()) }).parse(body);
+        if (!["entry", "payment", "correction"].includes(String(input.payload.action))) throw new Error("Invalid financial draft");
+        const draftId = randomUUID();
+        await client.query("INSERT INTO financial_drafts(id,payload) VALUES($1,$2)", [draftId, input.payload]);
+        return { draftId };
+      }
+      if (body.action === "confirm_financial") {
+        const input = z.object({ draftId: identifier }).parse(body);
+        const prepared = await client.query("SELECT payload,committed_result FROM financial_drafts WHERE id=$1 AND (expires_at>now() OR committed_result IS NOT NULL) FOR UPDATE", [input.draftId]);
+        if (!prepared.rowCount) throw new Error("Confirmation expired. Please review again.");
+        if (prepared.rows[0].committed_result) return { ...prepared.rows[0].committed_result, alreadySaved: true };
+        confirmedDraftId = input.draftId;
+        body = prepared.rows[0].payload;
+      } else if (["entry", "payment", "correction"].includes(body.action)) {
+        throw new Error("Review and confirm this financial action before saving");
+      }
       if (body.action === "customer") {
         const input = z.object({ id: identifier, name: text, code: z.string().trim().min(3).max(20), locality: z.string().trim().max(80), pin: z.string().regex(/^\d{4,8}$/), startDate: date }).parse(body);
         const salt = newPinSalt();
@@ -77,20 +99,37 @@ export async function POST(request: Request) {
         const input = z.object({ id: identifier, customerId: identifier, ledger: z.enum(["khata", "udhar"]), businessDate: date, item: text, productId: identifier.nullable().optional(), quantityMilli: z.number().int().positive().max(1_000_000), unit: text, unitPricePaise: z.number().int().nonnegative(), amountPaise: amount, entryMethod: z.enum(["manual", "voice"]) }).parse(body);
         const customer = await client.query("SELECT to_char(start_date, 'YYYY-MM-DD') AS start_date, active FROM customers WHERE id=$1 FOR UPDATE", [input.customerId]);
         if (!customer.rows[0]?.active) throw new Error("Choose an active customer");
-        const existing = await client.query("SELECT id FROM entries WHERE id=$1", [input.id]);
-        if (existing.rowCount) return { id: input.id, alreadySaved: true };
+        const existing = await client.query("SELECT customer_id,ledger,business_date,item,product_id,quantity,unit,unit_price_paise,amount_paise,entry_method FROM entries WHERE id=$1", [input.id]);
+        if (existing.rowCount) {
+          const saved = existing.rows[0];
+          const same = saved.customer_id === input.customerId && saved.ledger === input.ledger && String(saved.business_date).slice(0, 10) === input.businessDate && saved.item === input.item && saved.product_id === (input.productId ?? null) && Math.round(Number(saved.quantity) * 1000) === input.quantityMilli && saved.unit === input.unit && Number(saved.unit_price_paise) === input.unitPricePaise && Number(saved.amount_paise) === input.amountPaise && saved.entry_method === input.entryMethod;
+          if (!same) throw new Error("This transaction ID was already used for a different entry");
+          return finishFinancial({ id: input.id, alreadySaved: true });
+        }
         if (input.ledger === "khata" && input.businessDate < String(customer.rows[0].start_date).slice(0, 10)) throw new Error("Date is before this customer's Khata start");
         if (Math.round(input.quantityMilli * input.unitPricePaise / 1000) !== input.amountPaise) throw new Error("Review quantity, price, and total");
         await client.query("INSERT INTO entries(id,customer_id,ledger,business_date,period,item,product_id,quantity,unit,unit_price_paise,amount_paise,entry_method) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)", [input.id, input.customerId, input.ledger, input.businessDate, input.ledger === "khata" ? periodOf(input.businessDate) : null, input.item, input.productId ?? null, input.quantityMilli / 1000, input.unit, input.unitPricePaise, input.amountPaise, input.entryMethod]);
         await client.query("INSERT INTO audit_events(id,customer_id,record_type,record_id,action,after_value,actor) VALUES($1,$2,'entry',$3,'created',$4,'shopkeeper')", [randomUUID(), input.customerId, input.id, input]);
-        return { id: input.id };
+        return finishFinancial({ id: input.id });
       }
       if (body.action === "payment") {
-        const input = z.object({ id: identifier, customerId: identifier, ledger: z.enum(["khata", "udhar"]), businessDate: date, period: z.string().regex(/^\d{4}-\d{2}$/).nullable(), amountPaise: amount, mode: z.enum(["cash", "online"]), note: z.string().max(200).default(""), expectedAllocations: z.array(z.object({ entryId: identifier, amountPaise: amount })).optional() }).parse(body);
+        const input = z.object({ id: identifier, customerId: identifier, ledger: z.enum(["khata", "udhar"]), businessDate: date, period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).nullable(), amountPaise: amount, mode: z.enum(["cash", "online"]), note: z.string().max(200).default(""), expectedAllocations: z.array(z.object({ entryId: identifier, amountPaise: amount })).optional() }).parse(body);
+        if ((input.ledger === "khata") !== Boolean(input.period)) throw new Error("A Khata payment needs a month; Udhar payments do not use a month");
         const customer = await client.query("SELECT id FROM customers WHERE id=$1 FOR UPDATE", [input.customerId]);
         if (!customer.rowCount) throw new Error("Customer not found");
-        const existing = await client.query("SELECT id FROM payments WHERE id=$1", [input.id]);
-        if (existing.rowCount) return { id: input.id, alreadySaved: true };
+        const existing = await client.query("SELECT customer_id,ledger,business_date,period,amount_paise,mode,note FROM payments WHERE id=$1", [input.id]);
+        if (existing.rowCount) {
+          const saved = existing.rows[0];
+          const same = saved.customer_id === input.customerId && saved.ledger === input.ledger && String(saved.business_date).slice(0, 10) === input.businessDate && saved.period === input.period && Number(saved.amount_paise) === input.amountPaise && saved.mode === input.mode && saved.note === input.note;
+          if (!same) throw new Error("This transaction ID was already used for a different payment");
+          if (input.ledger === "udhar") {
+            const savedAllocations = await client.query("SELECT entry_id,amount_paise FROM repayment_allocations WHERE payment_id=$1 ORDER BY entry_id", [input.id]);
+            const expected = [...(input.expectedAllocations ?? [])].map(line => ({ entryId: line.entryId, amountPaise: line.amountPaise })).sort((a, b) => a.entryId.localeCompare(b.entryId));
+            const actual = savedAllocations.rows.map(line => ({ entryId: line.entry_id, amountPaise: Number(line.amount_paise) })).sort((a, b) => a.entryId.localeCompare(b.entryId));
+            if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error("This transaction ID was already used with a different repayment split");
+          }
+          return finishFinancial({ id: input.id, alreadySaved: true });
+        }
         let allocations: { entryId: string; amountPaise: number }[] = [];
         if (input.ledger === "khata") {
           if (!input.period) throw new Error("Choose the Khata month");
@@ -112,7 +151,7 @@ export async function POST(request: Request) {
         await client.query("INSERT INTO payments(id,customer_id,ledger,business_date,period,amount_paise,mode,note) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", [input.id, input.customerId, input.ledger, input.businessDate, input.period, input.amountPaise, input.mode, input.note]);
         for (const line of allocations) await client.query("INSERT INTO repayment_allocations(payment_id,entry_id,amount_paise) VALUES($1,$2,$3)", [input.id, line.entryId, line.amountPaise]);
         await client.query("INSERT INTO audit_events(id,customer_id,record_type,record_id,action,after_value,actor) VALUES($1,$2,'payment',$3,'created',$4,'shopkeeper')", [randomUUID(), input.customerId, input.id, input]);
-        return { id: input.id };
+        return finishFinancial({ id: input.id });
       }
       if (body.action === "review") {
         const input = z.object({ entryId: identifier, status: z.enum(["under_review", "resolved"]), reason: text }).parse(body);
@@ -138,7 +177,7 @@ export async function POST(request: Request) {
         }
         await client.query("UPDATE entries SET amount_paise=$1 WHERE id=$2", [input.newAmountPaise, input.entryId]);
         await client.query("INSERT INTO audit_events(id,customer_id,record_type,record_id,action,before_value,after_value,reason,actor) VALUES($1,$2,'entry',$3,'corrected',$4,$5,$6,'shopkeeper')", [randomUUID(), previous.customer_id, input.entryId, previous, { ...previous, amount_paise: input.newAmountPaise }, input.reason]);
-        return { id: input.entryId };
+        return finishFinancial({ id: input.entryId });
       }
       throw new Error("Unknown action");
     });
