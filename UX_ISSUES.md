@@ -4,7 +4,7 @@ Updated 29 November 2026 from the shopkeeper's feedback. “Implemented” means
 
 | # | Problem | User impact | Status |
 | --- | --- | --- | --- |
-| 1 | The spoken voice sounded male despite the request for Riya. | The app does not sound like the chosen assistant. | **Speaker selected:** the shopkeeper supplied `kavya_hi_conversational`, and the server now sends that exact Bulbul v4 speaker ID without an environment override. Audition the resulting voice on a phone; no voice-quality claim is made until heard. |
+| 1 | The spoken voice sounded male despite the request for Riya. | The app does not sound like the chosen assistant. | **Voice updated to the latest sample:** `shalini_enhi_customer`, Bulbul v4 Flash, Hindi language normalization, pace 1.1, pitch -0.1, 24 kHz MP3 stream. The client now plays incoming MP3 chunks where Media Source Extensions support it, with Web Audio and browser speech fallbacks. Audition the resulting voice on a phone; no voice-quality claim is made until heard. |
 | 2 | The interface felt like stacked boxes instead of a conversation. | Speech turns and assistant replies were hard to follow. | **Partially improved:** voice turns now appear as chat bubbles with auto-scroll. The interaction remains voice-first and has no text composer; review/selection cards still use cards. Phone usability needs a real-device pass. |
 | 3 | It was unclear whether a tap or state change had registered. | Shopkeeper could repeat taps or lose track of the assistant. | **Implemented, needs verification:** visible Connecting, Listening, Understanding, Replying, Review needed, Saving, Saved and Needs attention states; mic pulse; button press feedback; an in-progress banner; chat transcript. |
 | 4 | Repeated taps could submit the same action more than once. | Risk of duplicate ledger activity and confusing repeat replies. | **Client guard implemented:** pending saves lock further button input and voice confirmation clears its pending action synchronously. Stable operation IDs/server idempotency are also part of the ledger flow. Retry and lost-ack behavior still needs release verification. |
@@ -24,7 +24,7 @@ Updated 29 November 2026 from the shopkeeper's feedback. “Implemented” means
 
 ## Next verification
 
-1. On preview and production, audition `kavya_hi_conversational` using local customer names, rupee amounts, dates and a clarification; confirm the heard voice matches the shopkeeper's preference.
+1. On preview and production, audition `shalini_enhi_customer` using local customer names, rupee amounts, dates and a clarification; confirm the heard voice and streaming playback work on the target phones.
 2. On preview using synthetic Ratan Vyas, Doodh and Dahi records, test: “Ratan ji ke khaate mein ek litre doodh aaj add kar do”; confirm Ratan and verify it immediately opens one exact review with the saved customer, ledger, date, item, quantity, unit and price. Then say “Main pehle se bata chuka hoon” and verify that review remains open.
 3. On Android Chrome and iPhone Safari, test: Yash follow-up, tap plus spoken “haan”, double-tap Confirm, interrupted playback, microphone denied, slow network, save timeout, and recovery.
 4. Verify chat/capability questions and the guided customer-create flow: ask “Can you add a customer?”, then explicitly add “Rajat Pauranik” from “Pandarinath, Indore”; check the fields are captured and no record is claimed saved before form submission. Check that a question about available tools gets a useful, accurate answer.

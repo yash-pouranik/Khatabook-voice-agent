@@ -1,9 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { SarvamAIClient } from "sarvamai";
 import { session } from "@/lib/auth";
 
 export const runtime = "nodejs";
-const SARVAM_TTS_SPEAKER = "kavya_hi_conversational";
+const SARVAM_TTS_SPEAKER = "shalini_enhi_customer";
+const SARVAM_TTS_PACE = 1.1;
+const SARVAM_TTS_PITCH = -0.1;
 
 export async function POST(request: Request) {
   const current = await session();
@@ -12,17 +15,20 @@ export async function POST(request: Request) {
 
   try {
     const { text } = z.object({ text: z.string().trim().min(1).max(1200) }).strict().parse(await request.json());
-    const pace = z.coerce.number().min(0.5).max(2).safeParse(process.env.SARVAM_TTS_PACE ?? "0.95");
-    if (!pace.success) return NextResponse.json({ error: "SARVAM_TTS_PACE must be between 0.5 and 2.0" }, { status: 503 });
-    const response = await fetch("https://api.sarvam.ai/text-to-speech", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "api-subscription-key": process.env.SARVAM_API_KEY },
-      body: JSON.stringify({ text, language_code: "hi-IN", model: "bulbul:v4-flash", speaker: SARVAM_TTS_SPEAKER, pace: pace.data }),
-      signal: AbortSignal.timeout(20000),
+    const client = new SarvamAIClient({ apiSubscriptionKey: process.env.SARVAM_API_KEY });
+    const audio = await client.textToSpeech.convertStream({
+      text,
+      language_code: "hi-IN",
+      model: "bulbul:v4-flash",
+      speaker: SARVAM_TTS_SPEAKER,
+      pace: SARVAM_TTS_PACE,
+      speech_sample_rate: 24000,
+      pitch: SARVAM_TTS_PITCH,
+      output_audio_codec: "mp3",
     });
-    if (!response.ok) return NextResponse.json({ error: "Sarvam could not generate speech" }, { status: 502 });
-    const payload = z.object({ audios: z.array(z.string()).min(1) }).parse(await response.json());
-    return NextResponse.json({ audio: payload.audios[0] });
+    return new Response(audio.stream(), {
+      headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+    });
   } catch (error) {
     if (error instanceof z.ZodError) return NextResponse.json({ error: "Invalid speech text" }, { status: 400 });
     return NextResponse.json({ error: "Speech generation is unavailable" }, { status: 502 });

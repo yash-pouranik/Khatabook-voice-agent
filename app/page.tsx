@@ -105,6 +105,8 @@ export default function Home() {
   const finalTurnHandled = useRef(false);
   const playbackContext = useRef<AudioContext | null>(null);
   const playbackSource = useRef<AudioBufferSourceNode | null>(null);
+  const playbackAudio = useRef<HTMLAudioElement | null>(null);
+  const playbackObjectUrl = useRef<string | null>(null);
   const playbackGeneration = useRef(0);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const voiceConversation = useRef<string[]>([]);
@@ -126,6 +128,10 @@ export default function Home() {
     const replyId = ++playbackGeneration.current;
     playbackSource.current?.stop();
     playbackSource.current = null;
+    playbackAudio.current?.pause();
+    playbackAudio.current = null;
+    if (playbackObjectUrl.current) URL.revokeObjectURL(playbackObjectUrl.current);
+    playbackObjectUrl.current = null;
     window.speechSynthesis?.cancel();
     setVoiceReply(text);
     appendChatMessage("assistant", text);
@@ -136,22 +142,53 @@ export default function Home() {
       if (context.state === "suspended") await context.resume();
       const response = await fetch("/api/voice/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
       if (!response.ok) throw new Error("Speech service unavailable");
-      const { audio } = await response.json() as { audio: string };
-      if (replyId !== playbackGeneration.current) return;
-      const bytes = Uint8Array.from(atob(audio), character => character.charCodeAt(0));
-      const decoded = await context.decodeAudioData(bytes.buffer);
-      if (replyId !== playbackGeneration.current) return;
-      const source = context.createBufferSource();
-      source.buffer = decoded;
-      source.connect(context.destination);
-      source.onended = () => {
+      const onPlaybackEnded = () => {
         if (replyId !== playbackGeneration.current) return;
         playbackSource.current = null;
+        playbackAudio.current = null;
+        if (playbackObjectUrl.current) URL.revokeObjectURL(playbackObjectUrl.current);
+        playbackObjectUrl.current = null;
         if (continueListening && voiceSessionActive.current) { setVoiceStatus("connecting"); void startVoice(); }
         else setVoiceStatus(current => current === "speaking" ? "idle" : current);
       };
-      playbackSource.current = source;
-      source.start();
+      if (!response.body) throw new Error("Speech stream is unavailable");
+      if ("MediaSource" in window && MediaSource.isTypeSupported("audio/mpeg")) {
+        const mediaSource = new MediaSource();
+        const audio = new Audio();
+        const objectUrl = URL.createObjectURL(mediaSource);
+        playbackAudio.current = audio;
+        playbackObjectUrl.current = objectUrl;
+        audio.src = objectUrl;
+        audio.onended = onPlaybackEnded;
+        await new Promise<void>((resolve, reject) => {
+          mediaSource.addEventListener("sourceopen", () => resolve(), { once: true });
+          mediaSource.addEventListener("error", () => reject(new Error("Audio stream failed")), { once: true });
+        });
+        if (replyId !== playbackGeneration.current) return;
+        const buffer = mediaSource.addSourceBuffer("audio/mpeg");
+        const reader = response.body.getReader();
+        let started = false;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (replyId !== playbackGeneration.current) { await reader.cancel(); return; }
+          if (done) break;
+          if (buffer.updating) await new Promise<void>(resolve => buffer.addEventListener("updateend", () => resolve(), { once: true }));
+          buffer.appendBuffer(value);
+          if (!started) { await audio.play(); started = true; }
+        }
+        if (buffer.updating) await new Promise<void>(resolve => buffer.addEventListener("updateend", () => resolve(), { once: true }));
+        if (mediaSource.readyState === "open") mediaSource.endOfStream();
+        if (!started) throw new Error("Speech stream was empty");
+      } else {
+        const decoded = await context.decodeAudioData(await response.arrayBuffer());
+        if (replyId !== playbackGeneration.current) return;
+        const source = context.createBufferSource();
+        source.buffer = decoded;
+        source.connect(context.destination);
+        source.onended = onPlaybackEnded;
+        playbackSource.current = source;
+        source.start();
+      }
     } catch {
       if (replyId !== playbackGeneration.current) return;
       if ("speechSynthesis" in window) {
