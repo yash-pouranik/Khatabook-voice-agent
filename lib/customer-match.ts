@@ -1,0 +1,40 @@
+export type CustomerMatchInput = { id: string; name: string; code: string; locality?: string | null };
+export type RankedCustomer<T extends CustomerMatchInput> = { customer: T; score: number; exact: boolean };
+
+const ignoredWords = new Set(["ji", "ne", "ke", "ka", "ki", "ko", "me", "mein", "par", "se", "liye", "liya", "diya", "hai", "hain", "add", "karo", "customer"]);
+
+function normalize(value: string) {
+  return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("en-IN").replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
+}
+
+function similarity(left: string, right: string) {
+  if (!left || !right) return 0;
+  if (left === right) return 1;
+  if (left.includes(right) || right.includes(left)) return Math.min(left.length, right.length) / Math.max(left.length, right.length);
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= left.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= right.length; j++) {
+      current[j] = Math.min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1));
+    }
+    previous = current;
+  }
+  return 1 - previous[right.length] / Math.max(left.length, right.length);
+}
+
+export function rankCustomers<T extends CustomerMatchInput>(query: string, customers: T[]): RankedCustomer<T>[] {
+  const normalizedQuery = normalize(query);
+  const queryWords = normalizedQuery.split(" ").filter(word => word.length >= 3 && !ignoredWords.has(word));
+  if (!normalizedQuery || !queryWords.length) return [];
+  return customers.map(customer => {
+    const name = normalize(customer.name);
+    const code = normalize(customer.code);
+    const locality = normalize(customer.locality || "");
+    const exact = name.includes(normalizedQuery) || normalizedQuery.includes(name) || code === normalizedQuery || locality === normalizedQuery;
+    const nameWords = name.split(" ");
+    const candidateWords = [...nameWords, ...code.split(" "), ...locality.split(" ")].filter(Boolean);
+    const wordScore = queryWords.reduce((sum, word) => sum + Math.max(0, ...candidateWords.map(candidate => similarity(word, candidate))), 0) / queryWords.length;
+    const fullScore = Math.max(similarity(normalizedQuery.replace(/ /g, ""), name.replace(/ /g, "")), similarity(normalizedQuery.replace(/ /g, ""), code.replace(/ /g, "")));
+    return { customer, score: exact ? 1 : Math.max(wordScore, fullScore), exact };
+  }).filter(match => match.exact || match.score >= 0.68).sort((a, b) => b.score - a.score || a.customer.name.localeCompare(b.customer.name));
+}
