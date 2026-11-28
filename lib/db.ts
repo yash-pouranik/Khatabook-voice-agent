@@ -1,4 +1,6 @@
-import { Pool, type PoolClient } from "pg";
+import { Pool, types, type PoolClient } from "pg";
+
+types.setTypeParser(1082, value => value);
 
 declare global {
   var khataPool: Pool | undefined;
@@ -27,9 +29,11 @@ CREATE TABLE IF NOT EXISTS products (
   id uuid PRIMARY KEY,
   name text NOT NULL,
   unit text NOT NULL,
+  aliases text[] NOT NULL DEFAULT '{}',
   price_paise integer NOT NULL CHECK (price_paise >= 0),
   active boolean NOT NULL DEFAULT true
 );
+ALTER TABLE products ADD COLUMN IF NOT EXISTS aliases text[] NOT NULL DEFAULT '{}';
 CREATE TABLE IF NOT EXISTS entries (
   id uuid PRIMARY KEY,
   customer_id uuid NOT NULL REFERENCES customers(id),
@@ -88,6 +92,13 @@ CREATE TABLE IF NOT EXISTS financial_drafts (
   expires_at timestamptz NOT NULL DEFAULT now() + interval '7 days'
 );
 ALTER TABLE financial_drafts ADD COLUMN IF NOT EXISTS committed_result jsonb;
+CREATE INDEX IF NOT EXISTS customers_active_name_code_idx ON customers(name,code) WHERE active=true;
+CREATE INDEX IF NOT EXISTS entries_customer_ledger_period_date_idx ON entries(customer_id,ledger,period,business_date,created_at);
+CREATE INDEX IF NOT EXISTS entries_khata_period_customer_idx ON entries(period,customer_id) WHERE ledger='khata';
+CREATE INDEX IF NOT EXISTS payments_customer_ledger_period_date_idx ON payments(customer_id,ledger,period,business_date,created_at);
+CREATE INDEX IF NOT EXISTS payments_khata_period_customer_idx ON payments(period,customer_id) WHERE ledger='khata';
+CREATE INDEX IF NOT EXISTS allocations_entry_id_idx ON repayment_allocations(entry_id);
+CREATE INDEX IF NOT EXISTS audit_customer_created_idx ON audit_events(customer_id,created_at DESC);
 `;
 
 export async function db() {

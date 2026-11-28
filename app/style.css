@@ -1,27 +1,30 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap');
-:root { font-family: 'DM Sans', sans-serif; color: #171a20; background: #fff; }
+:root { font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #171a20; background: #fff; }
 * { box-sizing: border-box; }
-body { margin: 0; }
+html { min-height: 100%; -webkit-text-size-adjust: 100%; }
+body { margin: 0; min-height: 100vh; min-height: 100dvh; }
 button, input { font: inherit; }
-.shell { max-width: 680px; margin: auto; min-height: 100dvh; padding: 0 20px 94px; }
+button, [role="button"] { touch-action: manipulation; }
+:focus-visible { outline: 3px solid #075de9; outline-offset: 3px; }
+.shell { max-width: 680px; margin: auto; min-height: 100vh; min-height: 100dvh; padding: 0 20px calc(94px + env(safe-area-inset-bottom)); }
 .top { height: 94px; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e9ebef; margin:0 -20px 28px; padding:0 20px; }
 .brand { font-size:clamp(22px,6vw,30px); font-weight:800; letter-spacing:-.035em; }
 .page-title { font-size:34px; font-weight:800; letter-spacing:-.04em; margin:0 0 3px; }
-.muted { color:#68717c; }
+.muted { color:#59636f; }
 .search { margin:22px 0 14px; }
 .customer-row { width:100%; display:flex; justify-content:space-between; align-items:center; gap:12px; border:0; border-bottom:1px solid #e6e8ec; background:#fff; text-align:left; padding:22px 0; cursor:pointer; }
 .customer-row strong { font-size:19px; }
 .customer-row small { display:block; color:#69707a; font-size:14px; margin-top:3px; }
 .amount { font-weight:800; white-space:nowrap; }
-.nav { position:fixed; bottom:0; left:50%; transform:translateX(-50%); width:min(100%,680px); border-top:1px solid #e7eaf0; background:#fff; z-index:10; }
+.nav { position:fixed; bottom:0; left:50%; transform:translateX(-50%); width:min(100%,680px); border-top:1px solid #e7eaf0; background:#fff; z-index:10; padding-bottom:env(safe-area-inset-bottom); }
+.nav .MuiBottomNavigationAction-root { min-width:0; min-height:56px; }
 .orb { width:min(62vw,300px); height:min(62vw,300px); border:1px solid #e4f5ff; border-radius:50%; background: radial-gradient(circle at 30% 30%,#fbfeff 0%,#dff5ff 24%,#bceaff 47%,#8cd7ff 73%,#cdefff 100%); box-shadow:0 0 48px #9bdfff9c; cursor:pointer; margin:20px auto 42px; display:block; }
 .orb.listening { animation:pulse 1.5s ease-in-out infinite; }
 @keyframes pulse { 50% { transform:scale(1.05); box-shadow:0 0 70px #55c5ff; } }
-.voice-center { text-align:center; padding:8vh 0 18px; }
+.voice-center { text-align:center; padding:clamp(16px, 7vh, 56px) 0 18px; }
 .voice-center h1 { font-size:clamp(27px,7vw,36px); margin:0; }
 .voice-center p { font-size:20px; color:#777f88; margin:8px 0 20px; }
 .voice-action { display:flex; justify-content:center; align-items:center; gap:12px; margin:4vh auto; }
-.section { margin:25px 0 10px; font-size:15px; color:#66727d; font-weight:700; text-transform:uppercase; letter-spacing:.06em; }
+.section { margin:25px 0 10px; font-size:15px; color:#59636f; font-weight:700; text-transform:uppercase; letter-spacing:.06em; }
 .ledger-line { border-bottom:1px solid #e8ebef; padding:14px 0; display:flex; justify-content:space-between; align-items:center; gap:12px; }
 .pill { display:inline-block; border-radius:100px; padding:5px 9px; background:#edf5ff; color:#1262c5; font-size:12px; font-weight:700; }
 .summary { border-radius:18px; background:#f2f8ff; padding:20px; margin:20px 0; }
@@ -30,3 +33,14 @@ button, input { font: inherit; }
 .toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .form-grid { display:grid; gap:15px; padding-top:8px; }
 .small-action { color:#075de9; background:none; border:0; cursor:pointer; font-weight:700; padding:4px 0; }
+.MuiInputBase-input { font-size:16px !important; }
+.MuiButton-root, .MuiIconButton-root { min-height:44px; }
+.MuiDialog-paper { max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+@media (max-height: 720px) {
+  .voice-center { padding-top:12px; }
+  .orb { width:min(43vw,220px); height:min(43vw,220px); margin:8px auto 14px; }
+  .voice-action { margin:12px auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior:auto !important; animation-duration:0.01ms !important; animation-iteration-count:1 !important; transition-duration:0.01ms !important; }
+}

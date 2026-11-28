@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Switch, TextField } from "@mui/material";
 
 type Customer = { id: string; code: string; name: string; locality: string; active: boolean };
-type Product = { id: string; name: string; unit: string; price_paise: number; active: boolean };
+type Product = { id: string; name: string; unit: string; aliases?: string[]; price_paise: number; active: boolean };
 
 export function ManageCustomer({ customer, save }: { customer: Customer; save: (body: unknown) => Promise<unknown> }) {
   const [open, setOpen] = useState(false);
@@ -40,10 +40,11 @@ export function ManageProducts({ products, save }: { products: Product[]; save: 
       {editing && <DialogContent><div className="form-grid">
         <TextField label="Product" value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })} />
         <TextField label="Unit" value={editing.unit} onChange={e => setEditing({ ...editing, unit: e.target.value })} />
+        <TextField label="Spoken names / aliases (comma separated)" value={(editing.aliases || []).join(", ")} onChange={e => setEditing({ ...editing, aliases: e.target.value.split(",").map(alias => alias.trim()).filter(Boolean) })} />
         <TextField label="Price (₹)" type="number" value={editing.price_paise / 100} onChange={e => setEditing({ ...editing, price_paise: Math.round(Number(e.target.value) * 100) })} />
         <FormControlLabel control={<Switch checked={editing.active} onChange={e => setEditing({ ...editing, active: e.target.checked })} />} label="Product active" />
       </div></DialogContent>}
-      <DialogActions><Button onClick={() => setEditing(null)}>Cancel</Button><Button onClick={async () => { if (editing && await save({ action: "product_update", id: editing.id, name: editing.name, unit: editing.unit, pricePaise: editing.price_paise, active: editing.active })) setEditing(null); }}>Save</Button></DialogActions>
+      <DialogActions><Button onClick={() => setEditing(null)}>Cancel</Button><Button onClick={async () => { if (editing && await save({ action: "product_update", id: editing.id, name: editing.name, unit: editing.unit, aliases: editing.aliases || [], pricePaise: editing.price_paise, active: editing.active })) setEditing(null); }}>Save</Button></DialogActions>
     </Dialog>
   </>;
 }

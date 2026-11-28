@@ -11,10 +11,12 @@ export async function POST(request: Request) {
 
   try {
     const { text } = z.object({ text: z.string().trim().min(1).max(1200) }).strict().parse(await request.json());
+    const pace = z.coerce.number().min(0.5).max(2).safeParse(process.env.SARVAM_TTS_PACE ?? "0.95");
+    if (!pace.success) return NextResponse.json({ error: "SARVAM_TTS_PACE must be between 0.5 and 2.0" }, { status: 503 });
     const response = await fetch("https://api.sarvam.ai/text-to-speech", {
       method: "POST",
       headers: { "Content-Type": "application/json", "api-subscription-key": process.env.SARVAM_API_KEY },
-      body: JSON.stringify({ text, language_code: "hi-IN", model: "bulbul:v4-flash", speaker: "shubh_hi_customer", pace: 0.95 }),
+      body: JSON.stringify({ text, language_code: "hi-IN", model: "bulbul:v4-flash", speaker: process.env.SARVAM_TTS_SPEAKER || "shubh_hi_customer", pace: pace.data }),
       signal: AbortSignal.timeout(20000),
     });
     if (!response.ok) return NextResponse.json({ error: "Sarvam could not generate speech" }, { status: 502 });
