@@ -1,7 +1,8 @@
 "use client";
 
-import { Button, Typography } from "@mui/material";
+import { Button, IconButton, Typography } from "@mui/material";
 import LogoutIcon from "@mui/icons-material/Logout";
+import InstallMobileOutlinedIcon from "@mui/icons-material/InstallMobileOutlined";
 
 type Customer = { id: string; name: string; code: string; start_date: string };
 type Entry = { id: string; ledger: string; period: string | null; item: string; business_date: string; quantity: string; unit: string; amount_paise: number; review_status: string };
@@ -12,7 +13,7 @@ const money = (value: number) => new Intl.NumberFormat("en-IN", { style: "curren
 const day = (value: string) => new Date(value.slice(0, 10) + "T12:00:00+05:30").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 const title = (value: string) => new Date(value + "-01T12:00:00+05:30").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 
-export default function Statement({ customer, entries, payments, allocations, audit, logout }: { customer?: Customer; entries: Entry[]; payments: Payment[]; allocations: Allocation[]; audit: Audit[]; logout: () => void }) {
+export default function Statement({ customer, entries, payments, allocations, audit, logout, onInstall, showInstall }: { customer?: Customer; entries: Entry[]; payments: Payment[]; allocations: Allocation[]; audit: Audit[]; logout: () => void; onInstall?: () => void; showInstall?: boolean }) {
   const months = (() => {
     const values = [...entries.filter(e => e.ledger === "khata" && e.period).map(e => e.period!), ...payments.filter(p => p.ledger === "khata" && p.period).map(p => p.period!)];
     if (customer?.start_date) {
@@ -32,7 +33,7 @@ export default function Statement({ customer, entries, payments, allocations, au
     const paid = allocations.filter(a => a.entry_id === entry.id).reduce((sum, a) => sum + a.amount_paise, 0);
     return <div className="ledger-line" key={entry.id}><div><strong>{entry.item}</strong><div className="muted">{day(entry.business_date)} · {entry.quantity} {entry.unit}</div>{entry.ledger === "udhar" && <div>Repayment {money(paid)} · Baaki {money(entry.amount_paise - paid)}</div>}{entry.review_status !== "clear" && <span className="pill">{entry.review_status}</span>}{audit.filter(a => a.record_id === entry.id && (a.action === "corrected" || a.action === "review")).map(a => { const before = (a.before_value as Record<string, unknown> | null)?.amount_paise; const after = (a.after_value as Record<string, unknown> | null)?.amount_paise; return <div className="muted" key={a.id}>{a.action === "corrected" && typeof before === "number" && typeof after === "number" ? `${money(before)} → ${money(after)} · ` : ""}{a.reason} · {a.actor || "shopkeeper"} · {day(a.created_at)}</div>; })}</div><strong>{money(entry.amount_paise)}</strong></div>;
   }
-  return <main className="shell"><header className="top"><span className="brand">Pandey Doodh Bhandar</span><Button onClick={logout} aria-label="Sign out"><LogoutIcon /></Button></header>
+  return <main className="shell"><header className="top"><span className="brand">Pandey Doodh Bhandar</span><div className="toolbar">{showInstall && <IconButton aria-label="Install app" title="Install app" onClick={onInstall}><InstallMobileOutlinedIcon /></IconButton>}<Button onClick={logout} aria-label="Sign out"><LogoutIcon /></Button></div></header>
     <h1 className="page-title">Mera Hisaab</h1><p className="muted">{customer?.name} · {customer?.code}</p>
     <div className="summary"><strong>Monthly Khata baaki</strong><Typography variant="h4" fontWeight={800}>{money(total("khata"))}</Typography><strong>Udhar baaki</strong><Typography variant="h5" fontWeight={800}>{money(total("udhar"))}</Typography></div>
     <h2>Monthly Khata</h2>

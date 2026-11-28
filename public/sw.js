@@ -1,6 +1,6 @@
-const cacheName = "pandey-shell-v2";
+const cacheName = "pandey-shell-v3";
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(["/"])));
+  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(["/", "/manifest.webmanifest", "/pwa-icon.svg"])));
   self.skipWaiting();
 });
 self.addEventListener("activate", event => {

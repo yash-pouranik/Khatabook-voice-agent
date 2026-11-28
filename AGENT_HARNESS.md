@@ -6,12 +6,13 @@ The voice relay sends live audio to Sarvam Saaras and passes the final transcrip
 
 - Asia/Kolkata shop date;
 - latest transcript;
-- up to 4,000 characters of recent conversation;
+- up to 50,000 characters of recent visible conversation (bounded in the browser; 50k is a ceiling, not a target for every turn);
+- recent workflow notes and compact summaries of prior tool results, kept separate from current authoritative reads;
 - confirmed customer identity only after the server validates its ID against an active saved customer;
 - up to 200 active catalog products with IDs, names, aliases, units and prices;
 - the active customer-creation workflow and non-sensitive name/locality form draft, when applicable.
 
-The interpreter uses GPT-6 Luna, strict structured output, an allowlist of read/search tools, and a 15-model-turn safety ceiling. The ceiling is a maximum, not a target. Customer search gates customer-specific tools. The prompt requires product lookup on charges, while application-side matching independently resolves the original transcript against the catalog, so a missing model tool call cannot cause the app to ask for saved product facts. Tool execution remains sequential because identity resolution gates later customer-specific reads and route tools currently share per-run grounded-result state. This is multi-step tool use, not parallel calls.
+The interpreter uses GPT-6 Luna, strict structured output, an allowlist of read/search tools, and a 15-model-turn safety ceiling. The ceiling is a maximum, not a target. Customer search gates customer-specific tools. The prompt requires product lookup on charges, while application-side matching independently resolves the original transcript against the catalog, so a missing model tool call cannot cause the app to ask for saved product facts. Tool execution remains sequential because identity resolution gates later customer-specific reads and route tools currently share per-run grounded-result state. This is multi-step tool use, not parallel calls. Every turn carries a correlation ID for privacy-safe latency timings; browser diagnostics separate interpretation, TTS headers, first audio chunk and playback start, while server logs record interpretation duration and Sarvam first-chunk duration.
 
 The Agents SDK documents that `toolChoice: "required"` requires a tool call but does not select a particular tool. Therefore, tool-selection reliability cannot depend on that flag or prompt text alone; the app's deterministic catalog resolution and no-auto-create rule enforce the customer/product safety outcomes. The SDK runner's `maxTurns` is a per-run limit that throws when reached; it is not a limit on the number of user conversation turns. See [tool choice](https://openai.github.io/openai-agents-js/guides/agents/#forcing-tool-use) and [runner lifecycle](https://openai.github.io/openai-agents-js/guides/running-agents/#the-agent-loop).
 
@@ -32,7 +33,7 @@ The interpreter instructions are a versioned, multiline contract in `app/api/int
 
 ## Privacy-safe diagnostics
 
-Each completed run logs only model name, number of model turns, tool names, intent category, number of catalog matches and elapsed time. Do not log transcript text, customer names/IDs, catalog contents, PINs, audio or ledger values. Use traces to answer whether a lookup ran and how many model/tool cycles occurred without exposing shop data.
+Each completed run logs only a correlation ID, model name, number of model turns, tool names, intent category, number of catalog matches and elapsed time. TTS logs only the correlation ID, time to first chunk and chunk size. Do not log transcript/reply text, customer names/IDs, catalog contents, PINs, audio or ledger values. Browser diagnostics report transcript-to-interpretation and transcript-to-first-playback timings. Use these timings to identify whether the delay is in the agent/tool path, Sarvam generation or client playback before tuning any one provider.
 
 ## Regression scenarios before release
 

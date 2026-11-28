@@ -14,7 +14,8 @@ export async function POST(request: Request) {
   if (!process.env.SARVAM_API_KEY) return NextResponse.json({ error: "Sarvam speech is not configured" }, { status: 503 });
 
   try {
-    const { text } = z.object({ text: z.string().trim().min(1).max(1200) }).strict().parse(await request.json());
+    const { text, requestId } = z.object({ text: z.string().trim().min(1).max(1200), requestId: z.uuid().optional() }).strict().parse(await request.json());
+    const startedAt = Date.now();
     const client = new SarvamAIClient({ apiSubscriptionKey: process.env.SARVAM_API_KEY });
     const audio = await client.textToSpeech.convertStream({
       text,
@@ -26,7 +27,34 @@ export async function POST(request: Request) {
       pitch: SARVAM_TTS_PITCH,
       output_audio_codec: "mp3",
     });
-    return new Response(audio.stream(), {
+    const upstream = audio.stream();
+    if (!upstream) throw new Error("Speech stream is unavailable");
+    const reader = upstream.getReader();
+    let firstChunk = true;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const next = await reader.read();
+          if (next.done) {
+            controller.close();
+            return;
+          }
+          const chunk = next.value;
+          if (!chunk) { controller.close(); return; }
+          if (firstChunk) {
+            firstChunk = false;
+            console.info(JSON.stringify({ event: "khata_tts_first_chunk", requestId, elapsedMs: Date.now() - startedAt, bytes: chunk.byteLength }));
+          }
+          controller.enqueue(chunk);
+        } catch {
+          controller.error(new Error("Speech stream failed"));
+        }
+      },
+      async cancel() {
+        await reader.cancel();
+      },
+    });
+    return new Response(body, {
       headers: { "Content-Type": "audio/mpeg", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
     });
   } catch (error) {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, BottomNavigation, BottomNavigationAction, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, InputLabel, MenuItem, Select, Snackbar, TextField, Typography } from "@mui/material";
+import { Alert, BottomNavigation, BottomNavigationAction, Box, Button, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControl, IconButton, InputLabel, MenuItem, Select, Snackbar, TextField, Typography } from "@mui/material";
 import MicNoneIcon from "@mui/icons-material/MicNone";
 import MenuBookOutlinedIcon from "@mui/icons-material/MenuBookOutlined";
 import SavingsOutlinedIcon from "@mui/icons-material/SavingsOutlined";
@@ -15,6 +15,7 @@ import GraphicEqOutlinedIcon from "@mui/icons-material/GraphicEqOutlined";
 import HourglassTopOutlinedIcon from "@mui/icons-material/HourglassTopOutlined";
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
 import ErrorOutlineIcon from "@mui/icons-material/ErrorOutline";
+import InstallMobileOutlinedIcon from "@mui/icons-material/InstallMobileOutlined";
 import History from "./history";
 import Statement from "./statement";
 import PendingItems from "./pending";
@@ -37,6 +38,8 @@ type Draft = { id: string; customerId: string; ledger: "khata" | "udhar" | ""; b
 type VoiceStatus = "idle" | "connecting" | "listening" | "understanding" | "speaking" | "reviewing" | "saving" | "synced" | "error";
 type ChatMessage = { id: string; role: "shopkeeper" | "assistant"; text: string };
 type InterpretedVoiceTask = { intent: string; customerName: string; spokenCustomerName: string; item: string; quantity: number; unit: string; amountRupees: number; date: string; ledger: "khata" | "udhar" | "unknown"; productMatches?: Product[] };
+type AgentToolHistory = { tool: string; summary: string; facts: string[] };
+type InstallPromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }> };
 const voiceStatusText: Record<VoiceStatus, { label: string; detail: string }> = {
   idle: { label: "Ready", detail: "Tap the mic and tell me the entry." },
   connecting: { label: "Connecting", detail: "Microphone and voice service are connecting." },
@@ -98,6 +101,9 @@ export default function Home() {
   const [actionBusy, setActionBusy] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [online, setOnline] = useState(true);
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+  const [installed, setInstalled] = useState(false);
+  const [installHelp, setInstallHelp] = useState("");
   const voiceRef = useRef<{ socket: WebSocket; stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode } | null>(null);
   const voiceSessionActive = useRef(false);
   const voiceStarting = useRef(false);
@@ -109,6 +115,8 @@ export default function Home() {
   const playbackObjectUrl = useRef<string | null>(null);
   const playbackGeneration = useRef(0);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const conversationContext = useRef<{ role: ChatMessage["role"]; text: string }[]>([]);
+  const agentToolHistory = useRef<AgentToolHistory[]>([]);
   const voiceConversation = useRef<string[]>([]);
   const voicePending = useRef<{ payload: Record<string, unknown>; summary: string } | null>(null);
   const voiceCustomer = useRef<{ id: string; name: string } | null>(null);
@@ -118,14 +126,44 @@ export default function Home() {
   const selectedVoiceProduct = useRef<Product | null>(null);
   const customerCreationActive = useRef(false);
   const actionBusyRef = useRef(false);
+  const voiceTurnTiming = useRef<{ id: string; startedAt: number } | null>(null);
 
   function appendChatMessage(role: ChatMessage["role"], text: string) {
     if (!text.trim()) return;
-    setChatMessages(messages => [...messages, { id: crypto.randomUUID(), role, text }]);
+    const message = { role, text: text.trim() };
+    const history = [...conversationContext.current, message];
+    let size = history.reduce((total, item) => total + item.text.length + 16, 0);
+    while (history.length > 200 || (size > 50000 && history.length > 1)) {
+      size -= history[0].text.length + 16;
+      history.shift();
+    }
+    conversationContext.current = history;
+    setChatMessages(messages => [...messages.slice(-199), { id: crypto.randomUUID(), ...message }]);
+  }
+  function rememberToolResults(parsed: Record<string, unknown>) {
+    const tools = Array.isArray(parsed.toolCalls) ? parsed.toolCalls.filter((name): name is string => typeof name === "string") : [];
+    if (!tools.length) return;
+    const facts: string[] = [];
+    const read = parsed.readResult as Record<string, unknown> | null;
+    if (read && typeof read === "object") {
+      if (typeof read.balancePaise === "number") facts.push(`Verified balance: ${read.customerName || "customer"}, ${read.ledger}, ${read.period || "all periods"}, ${read.balancePaise} paise.`);
+      if (typeof read.customerCount === "number") facts.push(`Verified monthly dues: ${read.customerCount} customers, ${read.totalPaise} paise total, period ${read.period}.`);
+      if (Array.isArray(read.rows)) facts.push(`History tool returned ${read.rows.length} recent records for customer ${String(read.customerId || "")}.`);
+      if (Array.isArray(read.customers)) facts.push(...read.customers.slice(0, 5).map((person: Record<string, unknown>) => `${person.name}, ID ${person.code}, balance ${person.balancePaise} paise.`));
+    }
+    const products = Array.isArray(parsed.productMatches) ? parsed.productMatches as Product[] : [];
+    if (products.length) facts.push(...products.slice(0, 6).map(product => `Catalog: ${product.name}, unit ${product.unit}, saved price ${product.price_paise} paise per unit.`));
+    for (const tool of tools) {
+      const event = { tool, summary: `${tool} ran for the latest user request.`, facts: facts.slice(0, 8).map(fact => fact.slice(0, 240)) };
+      agentToolHistory.current = [...agentToolHistory.current, event].slice(-12);
+    }
   }
 
   async function replyToVoice(text: string, continueListening = true) {
     const replyId = ++playbackGeneration.current;
+    const turnTiming = voiceTurnTiming.current;
+    voiceTurnTiming.current = null;
+    const replyStartedAt = performance.now();
     playbackSource.current?.stop();
     playbackSource.current = null;
     playbackAudio.current?.pause();
@@ -140,7 +178,8 @@ export default function Home() {
       const context = playbackContext.current;
       if (!context) throw new Error("Audio has not been unlocked by a tap yet");
       if (context.state === "suspended") await context.resume();
-      const response = await fetch("/api/voice/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+      const response = await fetch("/api/voice/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, ...(turnTiming ? { requestId: turnTiming.id } : {}) }) });
+      console.info("voice_timing", JSON.stringify({ stage: "tts_headers", requestId: turnTiming?.id, elapsedMs: Math.round(performance.now() - replyStartedAt) }));
       if (!response.ok) throw new Error("Speech service unavailable");
       const onPlaybackEnded = () => {
         if (replyId !== playbackGeneration.current) return;
@@ -172,15 +211,18 @@ export default function Home() {
           const { value, done } = await reader.read();
           if (replyId !== playbackGeneration.current) { await reader.cancel(); return; }
           if (done) break;
+          if (!started) console.info("voice_timing", JSON.stringify({ stage: "tts_first_chunk", requestId: turnTiming?.id, sinceReplyMs: Math.round(performance.now() - replyStartedAt), sinceTranscriptMs: turnTiming ? Math.round(performance.now() - turnTiming.startedAt) : undefined, bytes: value.byteLength }));
           if (buffer.updating) await new Promise<void>(resolve => buffer.addEventListener("updateend", () => resolve(), { once: true }));
           buffer.appendBuffer(value);
-          if (!started) { await audio.play(); started = true; }
+          if (!started) { await audio.play(); started = true; console.info("voice_timing", JSON.stringify({ stage: "playback_started", requestId: turnTiming?.id, sinceReplyMs: Math.round(performance.now() - replyStartedAt), sinceTranscriptMs: turnTiming ? Math.round(performance.now() - turnTiming.startedAt) : undefined })); }
         }
         if (buffer.updating) await new Promise<void>(resolve => buffer.addEventListener("updateend", () => resolve(), { once: true }));
         if (mediaSource.readyState === "open") mediaSource.endOfStream();
         if (!started) throw new Error("Speech stream was empty");
       } else {
-        const decoded = await context.decodeAudioData(await response.arrayBuffer());
+        const audioBytes = await response.arrayBuffer();
+        console.info("voice_timing", JSON.stringify({ stage: "tts_complete_non_streaming", requestId: turnTiming?.id, sinceReplyMs: Math.round(performance.now() - replyStartedAt), bytes: audioBytes.byteLength }));
+        const decoded = await context.decodeAudioData(audioBytes);
         if (replyId !== playbackGeneration.current) return;
         const source = context.createBufferSource();
         source.buffer = decoded;
@@ -188,6 +230,7 @@ export default function Home() {
         source.onended = onPlaybackEnded;
         playbackSource.current = source;
         source.start();
+        console.info("voice_timing", JSON.stringify({ stage: "playback_started", requestId: turnTiming?.id, sinceReplyMs: Math.round(performance.now() - replyStartedAt), sinceTranscriptMs: turnTiming ? Math.round(performance.now() - turnTiming.startedAt) : undefined }));
       }
     } catch {
       if (replyId !== playbackGeneration.current) return;
@@ -392,12 +435,17 @@ export default function Home() {
   }
   useEffect(() => {
     if ("serviceWorker" in navigator) void navigator.serviceWorker.register("/sw.js");
+    setInstalled(window.matchMedia("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true);
+    const onInstallPrompt = (event: Event) => { event.preventDefault(); setInstallPrompt(event as InstallPromptEvent); };
+    const onInstalled = () => { setInstalled(true); setInstallPrompt(null); setInstallHelp(""); };
+    window.addEventListener("beforeinstallprompt", onInstallPrompt);
+    window.addEventListener("appinstalled", onInstalled);
     setOnline(navigator.onLine);
     const onlineNow = () => setOnline(true);
     const offlineNow = () => setOnline(false);
     window.addEventListener("online", onlineNow);
     window.addEventListener("offline", offlineNow);
-    return () => { window.removeEventListener("online", onlineNow); window.removeEventListener("offline", offlineNow); };
+    return () => { window.removeEventListener("online", onlineNow); window.removeEventListener("offline", offlineNow); window.removeEventListener("beforeinstallprompt", onInstallPrompt); window.removeEventListener("appinstalled", onInstalled); };
   }, []);
   useEffect(() => {
     api("/api/auth").then(({ session }: { session: Session | null }) => { setSession(session); if (session) { sessionStorage.setItem("khata_active_role", session.role); refresh(); } else { sessionStorage.removeItem("khata_active_role"); } }).catch(async () => {
@@ -483,7 +531,28 @@ export default function Home() {
     await api("/api/auth", { action: "logout" });
     await clearSnapshot();
     sessionStorage.removeItem("khata_active_role");
+    conversationContext.current = [];
+    agentToolHistory.current = [];
+    voiceConversation.current = [];
+    pendingCustomerTask.current = null;
+    voicePending.current = null;
+    voiceCustomer.current = null;
+    confirmedVoiceCustomer.current = null;
+    selectedVoiceProduct.current = null;
+    customerCreationActive.current = false;
+    setChatMessages([]);
     setSession(null); setData(emptyData); setSelected(null);
+  }
+  async function installApp() {
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      setInstallPrompt(null);
+      if (choice.outcome === "accepted") setInstalled(true);
+      return;
+    }
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    setInstallHelp(isIOS ? "Safari mein Share dabayein, phir Add to Home Screen chunein." : "Chrome menu kholein aur Install app ya Add to Home screen chunein.");
   }
   async function save(body: unknown) {
     if (actionBusyRef.current) return { inProgress: true };
@@ -662,12 +731,18 @@ export default function Home() {
           if (customerChoices.length > 0) {
             const answer = result.text.trim().toLowerCase().replace(/[।.!?,]/g, "").trim();
             const ordinal = /^(पहला|पहली|पहले|1|एक|one)$/.test(answer) ? 0 : /^(दूसरा|दूसरी|दूसरे|2|दो|two)$/.test(answer) ? 1 : -1;
-            const selectedCandidate = ordinal >= 0 ? customerChoices[ordinal] : customerChoices.find(candidate => candidate.code.toLowerCase() === answer);
+            const rankedChoices = rankCustomers(result.text, customerChoices);
+            const selectedCandidate = ordinal >= 0 ? customerChoices[ordinal] : customerChoices.find(candidate => candidate.code.toLowerCase() === answer) || (rankedChoices[0]?.score >= 0.84 && (rankedChoices.length === 1 || rankedChoices[0].score - rankedChoices[1].score >= 0.08) ? rankedChoices[0].customer : undefined);
             if (selectedCandidate) { chooseVoiceCustomer(selectedCandidate); return; }
+          }
+          if (productChoices.length > 0) {
+            const rankedProducts = matchCatalogProducts(productChoices, "", result.text);
+            const exactProducts = rankedProducts.filter(match => match.exact);
+            if (exactProducts.length === 1) { chooseVoiceProduct(exactProducts[0].product as Product); return; }
           }
           if (suggestedCustomer.current) {
             const answer = result.text.trim().toLowerCase().replace(/[।.!?,]/g, "").trim();
-            if (/^(हाँ|हां|जी हाँ|जी हां|जी|haan|han|ha|yes|सही|सही है|sahi hai|haan ji|हाँ जी)$/.test(answer)) {
+            if (/^(हाँ|हां|जी हाँ|जी हां|जी|haan|han|ha|yes|सही|सही है|sahi hai|yahi hai|yehi hai|ye hai|yahi|yehi|haan ji|हाँ जी)$/.test(answer)) {
               confirmCustomerSuggestion();
               return;
             }
@@ -719,12 +794,42 @@ export default function Home() {
           }
           try {
             const confirmedForRequest = confirmedVoiceCustomer.current;
+            const requestId = crypto.randomUUID();
+            const turnStartedAt = performance.now();
+            voiceTurnTiming.current = { id: requestId, startedAt: turnStartedAt };
             const parsed = await api("/api/interpret", {
+              requestId,
               transcript: result.text,
-              context: voiceConversation.current.join("\n").slice(-4000),
+              context: conversationContext.current.map(message => `${message.role === "shopkeeper" ? "Shopkeeper" : "Assistant"}: ${message.text}`).join("\n").slice(-50000),
+              workflowNotes: voiceConversation.current.slice(-100),
+              toolHistory: agentToolHistory.current.slice(-12),
+              workflowState: {
+                pendingCustomerTask: pendingCustomerTask.current ? {
+                  customerId: pendingCustomerTask.current.customerId,
+                  originalTranscript: pendingCustomerTask.current.transcript,
+                  intent: pendingCustomerTask.current.parsed.intent === "charge" ? "charge" : "other",
+                  customerName: pendingCustomerTask.current.parsed.customerName,
+                  spokenCustomerName: pendingCustomerTask.current.parsed.spokenCustomerName,
+                  item: pendingCustomerTask.current.parsed.item,
+                  quantity: pendingCustomerTask.current.parsed.quantity,
+                  unit: pendingCustomerTask.current.parsed.unit,
+                  amountRupees: pendingCustomerTask.current.parsed.amountRupees,
+                  date: pendingCustomerTask.current.parsed.date,
+                  ledger: pendingCustomerTask.current.parsed.ledger,
+                  productMatches: pendingCustomerTask.current.parsed.productMatches || [],
+                } : null,
+                confirmedCustomer: null,
+                customerSuggestion: customerSuggestion ? { id: customerSuggestion.id, code: customerSuggestion.code, name: customerSuggestion.name, locality: customerSuggestion.locality } : null,
+                customerChoices: customerChoices.map(candidate => ({ id: candidate.id, code: candidate.code, name: candidate.name, locality: candidate.locality })),
+                productChoices,
+                selectedProduct: selectedVoiceProduct.current,
+                customerDraft: { name: customerForm.name, code: customerForm.code, locality: customerForm.locality, startDate: customerForm.startDate },
+              },
               ...(confirmedForRequest ? { confirmedCustomerId: confirmedForRequest } : {}),
-              ...(customerCreationActive.current ? { activeWorkflow: "customer_creation", customerDraft: { name: customerForm.name, locality: customerForm.locality } } : {}),
+              ...(customerCreationActive.current ? { activeWorkflow: "customer_creation", customerDraft: { name: customerForm.name, code: customerForm.code, locality: customerForm.locality, startDate: customerForm.startDate } } : {}),
             });
+            console.info("voice_timing", JSON.stringify({ stage: "interpret_complete", requestId, elapsedMs: Math.round(performance.now() - turnStartedAt), intent: parsed.intent, toolCalls: Array.isArray(parsed.toolCalls) ? parsed.toolCalls : [] }));
+            rememberToolResults(parsed as Record<string, unknown>);
             if (parsed.readResult?.customers && typeof parsed.readResult.customerCount === "number") setMonthlyDuesPage(parsed.readResult as MonthlyDuesPage);
             voiceConversation.current.push(result.text);
             if (parsed.intent === "chat") {
@@ -742,17 +847,20 @@ export default function Home() {
             }
             if (parsed.intent === "customer_create") {
               customerCreationActive.current = true;
-              setCustomerForm(previous => ({
-                ...previous,
-                name: parsed.customerName?.trim() || previous.name,
-                locality: parsed.customerLocality?.trim() || previous.locality,
-              }));
+              const updatedCustomerForm = {
+                ...customerForm,
+                name: parsed.customerName?.trim() || customerForm.name,
+                code: parsed.customerCode?.trim() || customerForm.code,
+                locality: parsed.customerLocality?.trim() || customerForm.locality,
+              };
+              setCustomerForm(updatedCustomerForm);
               setDialog("customer");
-              const captured = [parsed.customerName, parsed.customerLocality].filter((part: string) => part?.trim()).join(", ");
+              const captured = [updatedCustomerForm.name, updatedCustomerForm.locality, updatedCustomerForm.code ? `ID ${updatedCustomerForm.code}` : ""].filter(Boolean).join(", ");
+              const missing = [!updatedCustomerForm.name && "naam", !updatedCustomerForm.locality && "locality", !updatedCustomerForm.code && "customer ID", !updatedCustomerForm.pin && "private PIN (form mein)", !updatedCustomerForm.startDate && "Khata start date"].filter(Boolean);
               const answer = captured
-                ? `${captured} note kar liya. Customer ID, private PIN aur Khata shuru hone ki tareekh form mein bhar dein; save karne se pehle details check kar lena.`
-                : "Bilkul, naya customer jod sakte hain. Naam aur locality bataiye, phir form mein customer ID, private PIN aur Khata shuru hone ki tareekh bhariye.";
-              voiceConversation.current.push(`Assistant: Customer creation is active. Captured name/locality: ${captured || "none yet"}. Continue collecting details in the form; never claim saved until server confirms.`);
+                ? `${captured} form mein note kiya. ${missing.length ? `Ab ${missing.join(", ")} bharna baaki hai.` : "Saari details form mein hain; PIN check karke Add customer dabayein."}`
+                : "Bilkul, naya customer shuru karte hain. Naam, locality aur customer ID bataiye. Private PIN aap form mein khud bhariye.";
+              voiceConversation.current.push(`Assistant: Customer creation is active. Captured name/locality/customer ID: ${captured || "none yet"}. Missing fields: ${missing.join(", ") || "none"}. PIN remains private; never claim saved until server confirms.`);
               replyToVoice(voicePending.current ? `${answer} Pehle wali entry ka review bhi safe hai.` : answer, true);
               return;
             }
@@ -823,6 +931,7 @@ export default function Home() {
             const catalogForTurn = toolProducts.length ? toolProducts : liveData.products;
             const productMatches = parsed.intent === "charge" ? matchCatalogProducts(catalogForTurn, parsed.item, result.text) : [];
             if (parsed.intent === "charge" && !selectedVoiceProduct.current && productMatches.length > 1) {
+              pendingCustomerTask.current = { customerId: matches.length === 1 ? matches[0].id : null, transcript: result.text, parsed: { ...parsed, productMatches } as InterpretedVoiceTask };
               setProductChoices(productMatches.slice(0, 6).map(match => ({ ...match.product, active: match.product.active !== false })));
               replyToVoice("कौन सा सामान? स्क्रीन पर नाम, इकाई और तय कीमत देखकर चुनिए।", false);
               return;
@@ -955,15 +1064,15 @@ export default function Home() {
     }
   }
 
-  const voiceAssist = <Box sx={{ mt: 2, p: 1.5, borderRadius: 2, bgcolor: "#f4f8ff" }}><Typography variant="body2" role="status" aria-live="polite" aria-atomic="true">{voiceStatusText[voiceStatus].label} · {voiceStatusText[voiceStatus].detail}</Typography>{transcript && <Typography sx={{ mt: 0.5 }} color="text.secondary">आपने कहा: {transcript}</Typography>}{voiceReply && <Typography sx={{ mt: 0.5 }}>{voiceReply}</Typography>}{customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}{voiceDraft && <Card variant="outlined" sx={{ mt: 1 }}><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar"><Button variant="contained" onClick={() => void confirmVoiceAction()}>Confirm</Button><Button onClick={editVoiceDraft}>Edit</Button><Button color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); setVoiceReply("Entry cancel kar di. Aap baat jaari rakh sakte hain."); }}>Cancel entry</Button></div></CardContent></Card>}<Button sx={{ mt: 0.5 }} variant="outlined" onClick={() => void startVoice()}>{listening ? "सुनना रोकें" : "बोलकर जारी रखें"}</Button></Box>;
+  const voiceAssist = <Box sx={{ mt: 2, p: 1.5, borderRadius: 2, bgcolor: "var(--warm)" }}><Typography variant="body2" role="status" aria-live="polite" aria-atomic="true">{voiceStatusText[voiceStatus].label} · {voiceStatusText[voiceStatus].detail}</Typography>{transcript && <Typography sx={{ mt: 0.5 }} color="text.secondary">आपने कहा: {transcript}</Typography>}{voiceReply && <Typography sx={{ mt: 0.5 }}>{voiceReply}</Typography>}{customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}{voiceDraft && <Card variant="outlined" sx={{ mt: 1 }}><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar"><Button variant="contained" onClick={() => void confirmVoiceAction()}>Confirm</Button><Button onClick={editVoiceDraft}>Edit</Button><Button color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); setVoiceReply("Entry cancel kar di. Aap baat jaari rakh sakte hain."); }}>Cancel entry</Button></div></CardContent></Card>}<Button sx={{ mt: 0.5 }} variant="outlined" onClick={() => void startVoice()}>{listening ? "सुनना रोकें" : "बोलकर जारी रखें"}</Button></Box>;
 
   if (loading) return <main className="shell"><div className="top"><span className="brand">Pandey Doodh Bhandar</span></div><p>Loading…</p></main>;
-  if (!session) return <main className="shell"><div className="top"><span className="brand">Pandey Doodh Bhandar</span></div><Box sx={{ maxWidth: 400, mx: "auto", mt: 8 }}><Typography variant="h4" fontWeight={800} gutterBottom>Apna khata dekhein</Typography><Typography color="text.secondary" sx={{ mb: 3 }}>Shopkeeper ya customer sign in karein</Typography><div className="form-grid"><FormControl fullWidth><InputLabel>Sign in as</InputLabel><Select value={login.role} label="Sign in as" onChange={e => setLogin({ ...login, role: e.target.value })}><MenuItem value="shopkeeper">Shopkeeper</MenuItem><MenuItem value="customer">Customer</MenuItem></Select></FormControl>{login.role === "shopkeeper" ? <TextField label="Password" type="password" value={login.password} onChange={e => setLogin({ ...login, password: e.target.value })} /> : <><TextField label="Customer ID" value={login.code} onChange={e => setLogin({ ...login, code: e.target.value })} /><TextField label="PIN" type="password" value={login.pin} onChange={e => setLogin({ ...login, pin: e.target.value })} /></>}<Button variant="contained" size="large" onClick={doLogin}>Sign in</Button></div></Box><Snackbar open={!!message} autoHideDuration={5000} onClose={() => setMessage("")}><Alert severity="error">{message}</Alert></Snackbar></main>;
+  if (!session) return <main className="shell"><div className="top"><span className="brand">Pandey Doodh Bhandar</span>{!installed && <IconButton aria-label="Install app" title="Install app" onClick={() => void installApp()}><InstallMobileOutlinedIcon /></IconButton>}</div><Box sx={{ maxWidth: 400, mx: "auto", mt: 8 }}><Typography variant="h4" fontWeight={800} gutterBottom>Apna khata dekhein</Typography><Typography color="text.secondary" sx={{ mb: 3 }}>Shopkeeper ya customer sign in karein</Typography><div className="form-grid"><FormControl fullWidth><InputLabel>Sign in as</InputLabel><Select value={login.role} label="Sign in as" onChange={e => setLogin({ ...login, role: e.target.value })}><MenuItem value="shopkeeper">Shopkeeper</MenuItem><MenuItem value="customer">Customer</MenuItem></Select></FormControl>{login.role === "shopkeeper" ? <TextField label="Password" type="password" value={login.password} onChange={e => setLogin({ ...login, password: e.target.value })} /> : <><TextField label="Customer ID" value={login.code} onChange={e => setLogin({ ...login, code: e.target.value })} /><TextField label="PIN" type="password" value={login.pin} onChange={e => setLogin({ ...login, pin: e.target.value })} /></>}<Button variant="contained" size="large" onClick={doLogin}>Sign in</Button></div></Box><Snackbar open={!!message} autoHideDuration={5000} onClose={() => setMessage("")}><Alert severity="error">{message}</Alert></Snackbar><Snackbar open={!!installHelp} autoHideDuration={7000} onClose={() => setInstallHelp("")}><Alert severity="info" onClose={() => setInstallHelp("")}>{installHelp}</Alert></Snackbar></main>;
 
-  if (session.role === "customer") return <Statement customer={data.customers[0]} entries={data.entries} payments={data.payments} allocations={data.allocations} audit={data.audit} logout={logout} />;
+  if (session.role === "customer") return <><Statement customer={data.customers[0]} entries={data.entries} payments={data.payments} allocations={data.allocations} audit={data.audit} logout={logout} onInstall={() => void installApp()} showInstall={!installed} /><Snackbar open={!!installHelp} autoHideDuration={7000} onClose={() => setInstallHelp("")}><Alert severity="info" onClose={() => setInstallHelp("")}>{installHelp}</Alert></Snackbar></>;
 
   return <main className={`shell ${tab === 0 ? "voice-shell" : ""}`} aria-busy={actionBusy} onClickCapture={event => { if (actionBusyRef.current && event.target instanceof Element && event.target.closest("button")) { event.preventDefault(); event.stopPropagation(); } }}>
-    <header className="top"><span className="brand">Pandey Doodh Bhandar</span><div className="toolbar">{session.role === "shopkeeper" && <Chip size="small" color={pendingCount || !online ? "warning" : "success"} label={pendingCount ? `${pendingCount} Pending sync` : online ? "Synced" : "Offline"} />}{pendingCount > 0 && <PendingItems customers={data.customers} entries={data.entries} onChange={() => { void pendingWrites().then(items => setPendingCount(items.length)); void refresh(); }} />}<Button onClick={logout} aria-label="Sign out"><LogoutIcon /></Button></div></header>
+    <header className="top"><span className="brand">Pandey Doodh Bhandar</span><div className="toolbar">{session.role === "shopkeeper" && <Chip size="small" color={pendingCount || !online ? "warning" : "success"} label={pendingCount ? `${pendingCount} Pending sync` : online ? "Synced" : "Offline"} />}{pendingCount > 0 && <PendingItems customers={data.customers} entries={data.entries} onChange={() => { void pendingWrites().then(items => setPendingCount(items.length)); void refresh(); }} />}{!installed && <IconButton aria-label="Install app" title="Install app" onClick={() => void installApp()}><InstallMobileOutlinedIcon /></IconButton>}<Button onClick={logout} aria-label="Sign out"><LogoutIcon /></Button></div></header>
     {actionBusy && <div className="action-busy" role="status"><span className="busy-spinner" />Processing your update…</div>}
     {tab === 0 && <section className="voice-center" aria-label="Voice chat">
       <div className="conversation-panel">
@@ -972,7 +1081,7 @@ export default function Home() {
           <span>{voiceStatusText[voiceStatus].label}</span>
         </div>
         <div className="chat-thread" role="log" aria-label="Voice conversation" aria-live="polite">
-          {chatMessages.length ? chatMessages.map(item => <div className={`chat-row ${item.role}`} key={item.id}><div className={`chat-bubble ${item.role}`}>{item.text}</div></div>) : <div className="chat-row assistant"><div className="chat-bubble assistant"><strong>Namaste 👋</strong><span>Boliye, main sun raha hoon.</span></div></div>}
+          {chatMessages.length ? chatMessages.map(item => <div className={`chat-row ${item.role}`} key={item.id}><div className={`chat-bubble ${item.role}`}>{item.text}</div></div>) : <div className="chat-row assistant"><div className="chat-bubble assistant"><strong>Namaste</strong><span>Boliye, main sun raha hoon.</span></div></div>}
           {customerSuggestion && <Card className="chat-attachment" variant="outlined"><CardContent><Typography fontWeight={700}>Kya aap {politeCustomerName(customerSuggestion.name)} ki baat kar rahe hain?</Typography><Typography color="text.secondary">ID {customerSuggestion.code} · {customerSuggestion.locality || "Locality nahi di gayi"}</Typography><div className="toolbar" style={{ marginTop: 10 }}><Button size="small" variant="contained" onClick={confirmCustomerSuggestion}>Haan</Button><Button size="small" onClick={rejectCustomerSuggestion}>Nahi</Button></div></CardContent></Card>}
           {customerChoices.length > 0 && <Card className="chat-attachment" variant="outlined"><CardContent><Typography fontWeight={700}>Sahi customer chunein</Typography>{customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}</CardContent></Card>}
           {productChoices.length > 0 && <Card className="chat-attachment" variant="outlined"><CardContent><Typography fontWeight={700}>Sahi product chunein</Typography>{productChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceProduct(candidate)}>{candidate.name} · {candidate.unit} · {money(candidate.price_paise)} / {candidate.unit}</Button>)}</CardContent></Card>}
@@ -985,12 +1094,13 @@ export default function Home() {
     </section>}
     {(tab === 1 || tab === 2) && <section>{selected ? <><Button startIcon={<ArrowBackIcon />} onClick={() => { setSelected(null); setMonth(null); }}>Customers</Button><h1 className="page-title">{customer?.name}</h1><p className="muted">{customer?.locality || customer?.code} · {ledger === "khata" ? `Monthly Khata · starts ${customer?.start_date ? displayDate(customer.start_date) : "—"}` : "Udhar"}</p>{customer && <ManageCustomer key={customer.id} customer={customer} save={save} />}<div className="summary"><span>{ledger === "khata" && month ? formatMonth(month) : ledger === "khata" ? "Total Khata" : "Total Udhar"} baaki</span><Typography variant="h4" fontWeight={800}>{money(balance(selected, ledger, month || undefined))}</Typography>{ledger === "khata" && month && <div>{balance(selected, ledger, month) === 0 ? "Paid" : linePayments.length ? "Part-paid" : "Unpaid"} · Total {money(lineItems.reduce((sum,e) => sum + e.amount_paise, 0))} · Paid {money(linePayments.reduce((sum,p) => sum + p.amount_paise, 0))}</div>}</div>{ledger === "khata" && <div className="toolbar"><Button variant={!month ? "contained" : "outlined"} size="small" onClick={() => setMonth(null)}>All</Button>{months.map(value => <Button key={value} variant={month === value ? "contained" : "outlined"} size="small" onClick={() => setMonth(value)}>{formatMonth(value)}</Button>)}</div>}<div className="toolbar" style={{ marginTop: 18 }}><Button variant="contained" startIcon={<AddIcon />} onClick={() => openEntry(ledger)}>Entry</Button><Button variant="outlined" onClick={() => { setPayment({ id: crypto.randomUUID(), amount: "", mode: "cash", date: today(), period: selectedPeriod }); setPaymentAllocations([]); setDialog("payment"); }}>Record payment</Button></div><h2 className="section">Entries</h2>{lineItems.length === 0 && <div className="empty"><strong>Koi entry nahi</strong><Button onClick={() => openEntry(ledger)}>Pehli entry jodein</Button></div>}{lineItems.map(e => <div className="ledger-line" key={e.id}><div><strong>{e.item}</strong><small className="muted">{displayDate(e.business_date)} · {e.quantity} {e.unit}</small>{e.review_status !== "clear" && <div className="pill">{e.review_status}</div>}<div><button className="small-action" onClick={() => { setTargetEntry(e); setCorrection({ amount: (e.amount_paise / 100).toFixed(2), reason: "" }); setCorrectionOperationId(crypto.randomUUID()); setDialog("correction"); }}>Correct / review</button></div></div><span className="amount">{money(e.amount_paise)}{ledger === "udhar" && <small className="muted" style={{display:"block"}}>Baaki {money(e.amount_paise - data.allocations.filter(a => a.entry_id === e.id).reduce((sum,a) => sum + a.amount_paise, 0))}</small>}</span></div>)}<h2 className="section">Payments</h2>{linePayments.map(p => <div className="ledger-line" key={p.id}><div><strong>{displayDate(p.business_date)}</strong><small className="muted">{p.mode} {p.period && "· " + formatMonth(p.period)}</small></div><span className="amount">−{money(p.amount_paise)}</span></div>)}</> : <><div className="toolbar" style={{ justifyContent: "space-between" }}><h1 className="page-title">{tab === 1 ? "Monthly Khata" : "Udhar"}</h1><Button onClick={() => setDialog("customer")} startIcon={<AddIcon />}>Customer</Button></div><p className="muted">{tab === 1 ? "Customer accounts" : "Alag udhar ledger"}</p><TextField className="search" fullWidth placeholder="Customer ka naam khojein" value={search} onChange={e => setSearch(e.target.value)} />{visibleCustomers.length === 0 && <div className="empty"><strong>Koi customer nahi mila</strong><Button onClick={() => setDialog("customer")}>Pehla customer jodein</Button></div>}{visibleCustomers.map(c => <button className="customer-row" key={c.id} onClick={() => { setSelected(c.id); setMonth(null); }}><span><strong>{c.name}</strong><small>{c.locality || c.code} · {tab === 1 ? "Monthly Khata" : "Udhar"}</small></span><span className="amount">{money(balance(c.id, ledger))} baaki <ChevronRightIcon sx={{ verticalAlign: "middle" }} /></span></button>)}</>}</section>}
     {tab === 3 && <History audit={data.audit} customers={data.customers} />}
-    {tab === 1 && !selected && <ManageProducts products={data.products} save={save} />}<nav className="nav"><BottomNavigation showLabels={false} value={tab} onChange={(_, value) => { setTab(value); setSelected(null); setMonth(null); setSearch(""); }}><BottomNavigationAction label="Voice" aria-label="Voice" icon={<MicNoneIcon sx={{ color: "#e94b3c" }} />} /><BottomNavigationAction label="Khata" aria-label="Khata" icon={<MenuBookOutlinedIcon sx={{ color: "#4361ee" }} />} /><BottomNavigationAction label="Udhar" aria-label="Udhar" icon={<SavingsOutlinedIcon sx={{ color: "#15955b" }} />} /><BottomNavigationAction label="History" aria-label="History" icon={<HistoryIcon sx={{ color: "#9757d7" }} />} /></BottomNavigation></nav>
+    {tab === 1 && !selected && <ManageProducts products={data.products} save={save} />}<nav className="nav"><BottomNavigation showLabels={false} value={tab} onChange={(_, value) => { setTab(value); setSelected(null); setMonth(null); setSearch(""); }}><BottomNavigationAction label="Voice" aria-label="Voice" icon={<MicNoneIcon />} /><BottomNavigationAction label="Khata" aria-label="Khata" icon={<MenuBookOutlinedIcon />} /><BottomNavigationAction label="Udhar" aria-label="Udhar" icon={<SavingsOutlinedIcon />} /><BottomNavigationAction label="History" aria-label="History" icon={<HistoryIcon />} /></BottomNavigation></nav>
     <Dialog open={dialog === "customer"} onClose={() => { customerCreationActive.current = false; setDialog(null); }} fullWidth><DialogTitle>Naya customer</DialogTitle><DialogContent><div className="form-grid"><TextField label="Naam" value={customerForm.name} onChange={e => setCustomerForm({ ...customerForm, name: e.target.value })} /><TextField label="Customer ID" value={customerForm.code} onChange={e => setCustomerForm({ ...customerForm, code: e.target.value })} /><TextField label="Locality" value={customerForm.locality} onChange={e => setCustomerForm({ ...customerForm, locality: e.target.value })} /><TextField label="PIN (4–8 digits)" type="password" value={customerForm.pin} onChange={e => setCustomerForm({ ...customerForm, pin: e.target.value })} /><TextField label="Khata start date" type="date" InputLabelProps={{ shrink: true }} value={customerForm.startDate} onChange={e => setCustomerForm({ ...customerForm, startDate: e.target.value })} /></div>{voiceAssist}</DialogContent><DialogActions><Button onClick={() => { customerCreationActive.current = false; setDialog(null); }}>Cancel</Button><Button disabled={!customerForm.name.trim() || !customerForm.code.trim() || !/^\d{4,8}$/.test(customerForm.pin) || !customerForm.startDate} onClick={async () => { const id = crypto.randomUUID(); const result = await save({ action: "customer", id, ...customerForm }); if (result?.id) { customerCreationActive.current = false; voiceCustomer.current = { id, name: customerForm.name }; confirmedVoiceCustomer.current = id; setCustomerForm({ ...customerForm, pin: "" }); replyToVoice("Customer add ho gaya. Naam aur locality save ho gaye. Ab kya karna hai?", true); } }}>Add customer</Button></DialogActions></Dialog>
     <Dialog open={dialog === "entry"} onClose={() => setDialog(null)} fullWidth><DialogTitle>{confirm ? "Entry confirm karein" : "Nayi entry"}</DialogTitle><DialogContent>{confirm ? <Card variant="outlined"><CardContent><Typography fontWeight={800}>{data.customers.find(c => c.id === draft.customerId)?.name} ke {draft.ledger} mein {money(Math.round(total * 100))} add karein?</Typography><p>{draft.item} · {draft.quantity} {draft.unit} · {displayDate(draft.businessDate)}</p></CardContent></Card> : <div className="form-grid"><FormControl fullWidth><InputLabel>Customer</InputLabel><Select value={draft.customerId} label="Customer" onChange={e => setField("customerId", e.target.value)}>{data.customers.filter(c => c.active).map(c => <MenuItem key={c.id} value={c.id}>{c.name} · {c.locality || c.code}</MenuItem>)}</Select></FormControl><FormControl fullWidth><InputLabel>Ledger</InputLabel><Select value={draft.ledger} label="Ledger" onChange={e => setField("ledger", e.target.value)}><MenuItem value="khata">Monthly Khata</MenuItem><MenuItem value="udhar">Udhar</MenuItem></Select></FormControl><TextField label="Item / product" value={draft.item} onChange={e => setField("item", e.target.value)} /><div className="toolbar">{data.products.filter(p => p.active).map(p => <Chip key={p.id} label={`${p.name} · ₹${(p.price_paise / 100).toFixed(2)} / ${p.unit}`} onClick={() => setDraft(previous => ({ ...previous, item: p.name, productId: p.id, unit: p.unit, unitPrice: (p.price_paise / 100).toString() }))} />)}<Button onClick={() => setDialog("product")}>+ Product</Button></div><TextField label="Quantity" type="number" value={draft.quantity} onChange={e => setField("quantity", e.target.value)} /><TextField label="Unit" value={draft.unit} onChange={e => setField("unit", e.target.value)} /><TextField label="Price per unit (₹)" type="number" value={draft.unitPrice} onChange={e => setField("unitPrice", e.target.value)} /><TextField label="Date" type="date" InputLabelProps={{ shrink: true }} value={draft.businessDate} onChange={e => setField("businessDate", e.target.value)} /><strong>Total {money(Math.round(total * 100) || 0)}</strong></div>}{voiceAssist}</DialogContent><DialogActions><Button onClick={() => setDialog(null)}>Cancel</Button>{confirm ? <><Button onClick={() => setConfirm(false)}>Edit</Button><Button variant="contained" onClick={saveEntry}>Confirm</Button></> : <Button variant="contained" disabled={!draft.customerId || !draft.ledger || !draft.item || !(total > 0)} onClick={() => setConfirm(true)}>Review</Button>}</DialogActions></Dialog>
     <Dialog open={dialog === "product"} onClose={() => setDialog("entry")} fullWidth><DialogTitle>Naya product</DialogTitle><DialogContent><div className="form-grid"><TextField label="Product naam" value={productForm.name} onChange={e => setProductForm({ ...productForm, name: e.target.value })} /><TextField label="Spoken names / aliases (comma separated)" value={productForm.aliases} onChange={e => setProductForm({ ...productForm, aliases: e.target.value })} /><TextField label="Unit" value={productForm.unit} onChange={e => setProductForm({ ...productForm, unit: e.target.value })} /><TextField label="Default price (₹)" type="number" value={productForm.price} onChange={e => setProductForm({ ...productForm, price: e.target.value })} /></div>{voiceAssist}</DialogContent><DialogActions><Button onClick={() => setDialog("entry")}>Cancel</Button><Button onClick={async () => { await save({ action: "product", id: crypto.randomUUID(), name: productForm.name, unit: productForm.unit, aliases: productForm.aliases.split(",").map(alias => alias.trim()).filter(Boolean), pricePaise: parseRupees(productForm.price) }); setDialog("entry"); }}>Save</Button></DialogActions></Dialog>
     <Dialog open={dialog === "payment"} onClose={() => setDialog(null)} fullWidth><DialogTitle>Payment confirm karein</DialogTitle><DialogContent><div className="form-grid"><Typography>{customer?.name} · {ledger === "khata" ? formatMonth(payment.period) : "Udhar"}</Typography><TextField label="Amount (₹)" type="number" value={payment.amount} onChange={e => { setPayment({ ...payment, amount: e.target.value }); setPaymentAllocations([]); }} /><FormControl fullWidth><InputLabel>Payment mode</InputLabel><Select value={payment.mode} label="Payment mode" onChange={e => setPayment({ ...payment, mode: e.target.value as "cash" | "online" })}><MenuItem value="cash">Cash</MenuItem><MenuItem value="online">Online</MenuItem></Select></FormControl><TextField label="Payment date" type="date" InputLabelProps={{ shrink: true }} value={payment.date} onChange={e => setPayment({ ...payment, date: e.target.value })} />{ledger === "khata" && <TextField label="Khata month this payment covers" type="month" InputLabelProps={{ shrink: true }} value={payment.period} onChange={e => setPayment({ ...payment, period: e.target.value })} />}<strong>{money(parseRupees(payment.amount) || 0)} · {payment.mode}</strong>{paymentAllocations.length > 0 && <div>{paymentAllocations.map(a => <div key={a.entryId}>{data.entries.find(e => e.id === a.entryId)?.item} · {money(a.amountPaise)}</div>)}</div>}</div>{voiceAssist}</DialogContent><DialogActions><Button onClick={() => setDialog(null)}>Cancel</Button><Button disabled={!payment.amount || (ledger === "khata" && !payment.period)} onClick={confirmPayment}>Confirm payment</Button></DialogActions></Dialog>
     <Dialog open={dialog === "correction"} onClose={() => setDialog(null)} fullWidth><DialogTitle>Entry correction / review</DialogTitle><DialogContent><div className="form-grid"><Typography>{targetEntry?.item} · {money(targetEntry?.amount_paise || 0)}</Typography><TextField label="Correct amount (₹)" type="number" value={correction.amount} onChange={e => { setCorrection({ ...correction, amount: e.target.value }); setCorrectionOperationId(crypto.randomUUID()); }} /><TextField label="Reason" value={correction.reason} onChange={e => { setCorrection({ ...correction, reason: e.target.value }); setCorrectionOperationId(crypto.randomUUID()); }} /></div>{voiceAssist}</DialogContent><DialogActions><Button onClick={() => setDialog(null)}>Cancel</Button><Button disabled={!correction.reason} onClick={() => save({ action: "review", entryId: targetEntry?.id, status: "under_review", reason: correction.reason })}>Under review</Button><Button disabled={!correction.reason} onClick={() => save({ action: "review", entryId: targetEntry?.id, status: "resolved", reason: correction.reason })}>Resolve</Button><Button disabled={!correction.reason || !targetEntry} onClick={() => save({ action: "correction", id: correctionOperationId, entryId: targetEntry?.id, expectedAmountPaise: targetEntry?.amount_paise, newAmountPaise: parseRupees(correction.amount), reason: correction.reason })}>Save correction</Button></DialogActions></Dialog>
     <Snackbar open={!!message} autoHideDuration={6000} onClose={() => setMessage("")}><Alert severity="info" onClose={() => setMessage("")}>{message}</Alert></Snackbar>
+    <Snackbar open={!!installHelp} autoHideDuration={7000} onClose={() => setInstallHelp("")}><Alert severity="info" onClose={() => setInstallHelp("")}>{installHelp}</Alert></Snackbar>
   </main>;
 }
