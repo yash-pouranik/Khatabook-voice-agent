@@ -1,0 +1,23 @@
+# Voice and UI issue register
+
+Updated 29 November 2026 from the shopkeeper's feedback. “Implemented” means a code change is present; it does not mean the live deployment or phone flow has been verified.
+
+| # | Problem | User impact | Status |
+| --- | --- | --- | --- |
+| 1 | The spoken voice sounded male despite the request for Riya. | The app does not sound like the chosen assistant. | **Configuration updated to the exact ID supplied:** `kavya_hi_conversational` (Kavya). This is not Riya. `SARVAM_TTS_SPEAKER` on the server overrides the code default, so verify the deployed value and audition it on a phone. Riya still needs its exact Sarvam dashboard ID. |
+| 2 | The interface felt like stacked boxes instead of a conversation. | Speech turns and assistant replies were hard to follow. | **Partially improved:** voice turns now appear as chat bubbles with auto-scroll. The interaction remains voice-first and has no text composer; review/selection cards still use cards. Phone usability needs a real-device pass. |
+| 3 | It was unclear whether a tap or state change had registered. | Shopkeeper could repeat taps or lose track of the assistant. | **Implemented, needs verification:** visible Connecting, Listening, Understanding, Replying, Review needed, Saving, Saved and Needs attention states; mic pulse; button press feedback; an in-progress banner; chat transcript. |
+| 4 | Repeated taps could submit the same action more than once. | Risk of duplicate ledger activity and confusing repeat replies. | **Client guard implemented:** pending saves lock further button input and voice confirmation clears its pending action synchronously. Stable operation IDs/server idempotency are also part of the ledger flow. Retry and lost-ack behavior still needs release verification. |
+| 5 | The assistant forgot a confirmed customer during follow-up (“Yash” → “Yash Pouranik?” loop). | The same customer question repeated and interrupted the task. | **Conversation context improved:** retain the explicitly confirmed customer for short-name follow-ups; the interpreter is told to keep that customer until another is clearly named. Re-run the exact Yash transcript on preview. |
+| 6 | Saying “haan” while also tapping the customer confirmation could produce two replies. | Duplicate audio and unclear conversation ownership. | **Race mitigation implemented:** customer choice invalidates the active speech turn and closes capture; only one final transcript is handled per turn. Verify with simultaneous tap/speech on a phone. |
+| 7 | Chat, voice, customer selection and financial confirmation did not behave as one continuous task. | The shopkeeper had to re-explain details and could confirm the wrong step. | **Partially improved:** the confirmed customer and conversation context persist, and customer selection remains separate from financial confirmation. A shared typed/speech draft and inline editor across every dialog remain Phase 1 follow-up work in [plan-v2.md](./plan-v2.md). |
+| 8 | Busy buttons did not look disabled while an operation was running. | Accidental repeated actions were easy. | **Implemented:** a save lock, disabled pointer interaction, reduced button opacity, spinner and “Processing your update…” status. Verify keyboard and assistive-technology behavior during release checks. |
+| 9 | The black/white, icon-led visual direction and colored icons were not consistently reflected. | UI felt generic and controls were not easy to scan. | **Partially improved:** black/white base, icon-led bottom navigation, colored state icons and microphone status styling. Audit every screen and color-coded action in the phone pass. |
+| 10 | Failures and sync state were not always obvious. | Shopkeeper could mistake a pending or failed save for a completed one. | **Partially improved:** explicit saving/saved/error voice states and existing Pending sync/Offline indicator. Validate that “Saved” appears only after server acknowledgment and that pending entries remain distinct. |
+
+## Next verification
+
+1. Confirm the effective production/preview `SARVAM_TTS_SPEAKER`; unset or change it to `kavya_hi_conversational` to use the supplied choice. If Riya is required, obtain Riya's exact speaker ID from Sarvam first.
+2. On Android Chrome and iPhone Safari, test: Yash follow-up, tap plus spoken “haan”, double-tap Confirm, interrupted playback, microphone denied, slow network, save timeout, and recovery.
+3. Decide whether a typed message composer is needed alongside the voice-first chat, then complete the shared-draft/inline-editor work tracked in Phase 1 of [plan-v2.md](./plan-v2.md).
+4. Review all tabs for consistent icon feedback, tap response, accessible labels, loading locks, and reduced-motion behavior.

@@ -16,7 +16,7 @@ export async function POST(request: Request) {
     const response = await fetch("https://api.sarvam.ai/text-to-speech", {
       method: "POST",
       headers: { "Content-Type": "application/json", "api-subscription-key": process.env.SARVAM_API_KEY },
-      body: JSON.stringify({ text, language_code: "hi-IN", model: "bulbul:v4-flash", speaker: process.env.SARVAM_TTS_SPEAKER || "shubh_hi_customer", pace: pace.data }),
+      body: JSON.stringify({ text, language_code: "hi-IN", model: "bulbul:v4-flash", speaker: process.env.SARVAM_TTS_SPEAKER || "kavya_hi_conversational", pace: pace.data }),
       signal: AbortSignal.timeout(20000),
     });
     if (!response.ok) return NextResponse.json({ error: "Sarvam could not generate speech" }, { status: 502 });

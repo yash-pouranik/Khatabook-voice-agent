@@ -10,6 +10,11 @@ import AddIcon from "@mui/icons-material/Add";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import LogoutIcon from "@mui/icons-material/Logout";
+import AccountBalanceWalletOutlinedIcon from "@mui/icons-material/AccountBalanceWalletOutlined";
+import GraphicEqOutlinedIcon from "@mui/icons-material/GraphicEqOutlined";
+import HourglassTopOutlinedIcon from "@mui/icons-material/HourglassTopOutlined";
+import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
+import ErrorOutlineIcon from "@mui/icons-material/ErrorOutline";
 import History from "./history";
 import Statement from "./statement";
 import PendingItems from "./pending";
@@ -28,12 +33,31 @@ type Data = { customers: Customer[]; products: Product[]; entries: Entry[]; paym
 type MonthlyDuesPage = { period: string; customers: { id: string; name: string; code: string; locality: string; balancePaise: number }[]; customerCount: number; totalPaise: number; offset: number; nextOffset: number | null };
 type Session = { role: "shopkeeper" | "customer"; customerId?: string };
 type Draft = { id: string; customerId: string; ledger: "khata" | "udhar" | ""; businessDate: string; item: string; productId: string | null; quantity: string; unit: string; unitPrice: string; entryMethod: "manual" | "voice" };
+type VoiceStatus = "idle" | "connecting" | "listening" | "understanding" | "speaking" | "reviewing" | "saving" | "synced" | "error";
+type ChatMessage = { id: string; role: "shopkeeper" | "assistant"; text: string };
+const voiceStatusText: Record<VoiceStatus, { label: string; detail: string }> = {
+  idle: { label: "Ready", detail: "Tap the mic and tell me the entry." },
+  connecting: { label: "Connecting", detail: "Microphone and voice service are connecting." },
+  listening: { label: "Listening", detail: "Speak naturally. Tap the mic to stop." },
+  understanding: { label: "Understanding", detail: "Checking the customer and details you said." },
+  speaking: { label: "Replying", detail: "Listen to the reply, then continue." },
+  reviewing: { label: "Review needed", detail: "Check the exact customer and amount before saving." },
+  saving: { label: "Saving", detail: "Waiting for the ledger to confirm the entry." },
+  synced: { label: "Saved", detail: "The server confirmed this update." },
+  error: { label: "Needs attention", detail: "Check the message and try again." },
+};
 const emptyData: Data = { customers: [], products: [], entries: [], payments: [], allocations: [], audit: [] };
 const money = (paise: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(paise / 100);
 const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 const displayDate = (s: string) => new Date(s.slice(0, 10) + "T12:00:00+05:30").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 const formatMonth = (s: string) => new Date(s + "-01T12:00:00+05:30").toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "Asia/Kolkata" });
 const parseRupees = (value: string) => Math.round(Number(value) * 100);
+const normalizeCustomerName = (value: string) => value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("en-IN").replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
+const samePinnedCustomer = (spoken: string, saved: string) => {
+  const query = normalizeCustomerName(spoken);
+  const name = normalizeCustomerName(saved);
+  return !query || query === name || name.startsWith(`${query} `) || query.startsWith(`${name} `);
+};
 const newDraft = (): Draft => ({ id: crypto.randomUUID(), customerId: "", ledger: "khata", businessDate: today(), item: "", productId: null, quantity: "1", unit: "item", unitPrice: "", entryMethod: "manual" });
 
 async function api(path: string, body?: unknown) {
@@ -65,26 +89,47 @@ export default function Home() {
   const [correctionOperationId, setCorrectionOperationId] = useState("");
   const [transcript, setTranscript] = useState("");
   const [voiceReply, setVoiceReply] = useState("");
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [customerSuggestion, setCustomerSuggestion] = useState<Customer | null>(null);
   const [customerChoices, setCustomerChoices] = useState<Customer[]>([]);
   const [productChoices, setProductChoices] = useState<Product[]>([]);
   const [monthlyDuesPage, setMonthlyDuesPage] = useState<MonthlyDuesPage | null>(null);
   const [voiceDraft, setVoiceDraft] = useState<{ payload: Record<string, unknown>; summary: string } | null>(null);
   const [listening, setListening] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>("idle");
+  const [actionBusy, setActionBusy] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [online, setOnline] = useState(true);
   const voiceRef = useRef<{ socket: WebSocket; stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode } | null>(null);
   const voiceSessionActive = useRef(false);
+  const voiceStarting = useRef(false);
+  const voiceGeneration = useRef(0);
+  const finalTurnHandled = useRef(false);
   const playbackContext = useRef<AudioContext | null>(null);
+  const playbackSource = useRef<AudioBufferSourceNode | null>(null);
+  const playbackGeneration = useRef(0);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
   const voiceConversation = useRef<string[]>([]);
   const voicePending = useRef<{ payload: Record<string, unknown>; summary: string } | null>(null);
   const voiceCustomer = useRef<{ id: string; name: string } | null>(null);
   const suggestedCustomer = useRef<Customer | null>(null);
   const confirmedVoiceCustomer = useRef<string | null>(null);
   const selectedVoiceProduct = useRef<Product | null>(null);
+  const actionBusyRef = useRef(false);
+
+  function appendChatMessage(role: ChatMessage["role"], text: string) {
+    if (!text.trim()) return;
+    setChatMessages(messages => [...messages, { id: crypto.randomUUID(), role, text }]);
+  }
 
   async function replyToVoice(text: string, continueListening = true) {
+    const replyId = ++playbackGeneration.current;
+    playbackSource.current?.stop();
+    playbackSource.current = null;
+    window.speechSynthesis?.cancel();
     setVoiceReply(text);
+    appendChatMessage("assistant", text);
+    setVoiceStatus("speaking");
     try {
       const context = playbackContext.current;
       if (!context) throw new Error("Audio has not been unlocked by a tap yet");
@@ -92,19 +137,32 @@ export default function Home() {
       const response = await fetch("/api/voice/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
       if (!response.ok) throw new Error("Speech service unavailable");
       const { audio } = await response.json() as { audio: string };
+      if (replyId !== playbackGeneration.current) return;
       const bytes = Uint8Array.from(atob(audio), character => character.charCodeAt(0));
       const decoded = await context.decodeAudioData(bytes.buffer);
+      if (replyId !== playbackGeneration.current) return;
       const source = context.createBufferSource();
       source.buffer = decoded;
       source.connect(context.destination);
-      source.onended = () => { if (continueListening && voiceSessionActive.current) void startVoice(); };
+      source.onended = () => {
+        if (replyId !== playbackGeneration.current) return;
+        playbackSource.current = null;
+        if (continueListening && voiceSessionActive.current) { setVoiceStatus("connecting"); void startVoice(); }
+        else setVoiceStatus(current => current === "speaking" ? "idle" : current);
+      };
+      playbackSource.current = source;
       source.start();
     } catch {
+      if (replyId !== playbackGeneration.current) return;
       if ("speechSynthesis" in window) {
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = "hi-IN";
-        if (continueListening && voiceSessionActive.current) utterance.onend = () => { if (voiceSessionActive.current) void startVoice(); };
+        utterance.onend = () => {
+          if (replyId !== playbackGeneration.current) return;
+          if (continueListening && voiceSessionActive.current) { setVoiceStatus("connecting"); void startVoice(); }
+          else setVoiceStatus(current => current === "speaking" ? "idle" : current);
+        };
         window.speechSynthesis.speak(utterance);
       } else {
         setMessage("Jawab screen par dikh raha hai; audio unavailable hai. Dobara Tap to speak dabayein.");
@@ -114,14 +172,21 @@ export default function Home() {
   function confirmCustomerSuggestion() {
     const candidate = suggestedCustomer.current;
     if (!candidate) return;
+    suggestedCustomer.current = null;
+    voiceGeneration.current += 1;
+    finalTurnHandled.current = false;
+    closeVoiceCapture();
     confirmedVoiceCustomer.current = candidate.id;
     voiceCustomer.current = { id: candidate.id, name: candidate.name };
     voiceConversation.current.push(`Assistant suggested ${candidate.name}, customer ID ${candidate.code}. Shopkeeper confirmed this customer.`);
-    suggestedCustomer.current = null;
     setCustomerSuggestion(null);
     replyToVoice(`${candidate.name} ji, ID ${candidate.code}, select ho gaye. Ab hisaab ki baaki details bataiye.`, true);
   }
   function chooseVoiceCustomer(candidate: Customer) {
+    if (voiceCustomer.current?.id === candidate.id && confirmedVoiceCustomer.current === candidate.id && customerChoices.length === 0) return;
+    voiceGeneration.current += 1;
+    finalTurnHandled.current = false;
+    closeVoiceCapture();
     confirmedVoiceCustomer.current = candidate.id;
     voiceCustomer.current = { id: candidate.id, name: candidate.name };
     voiceConversation.current.push(`Assistant offered customer ${candidate.name}, ID ${candidate.code}. Shopkeeper selected this profile.`);
@@ -130,6 +195,10 @@ export default function Home() {
     replyToVoice(`${candidate.name} ji, ID ${candidate.code}, select ho gaye. Ab baaki details batayein.`, true);
   }
   function chooseVoiceProduct(candidate: Product) {
+    if (selectedVoiceProduct.current?.id === candidate.id && productChoices.length === 0) return;
+    voiceGeneration.current += 1;
+    finalTurnHandled.current = false;
+    closeVoiceCapture();
     selectedVoiceProduct.current = candidate;
     setProductChoices([]);
     voiceConversation.current.push(`Shopkeeper selected catalog product ${candidate.name}, unit ${candidate.unit}, saved price ${candidate.price_paise / 100} rupees per unit.`);
@@ -147,7 +216,11 @@ export default function Home() {
     }
   }
   function rejectCustomerSuggestion() {
+    if (!suggestedCustomer.current) return;
     suggestedCustomer.current = null;
+    voiceGeneration.current += 1;
+    finalTurnHandled.current = false;
+    closeVoiceCapture();
     confirmedVoiceCustomer.current = null;
     voiceCustomer.current = null;
     setCustomerSuggestion(null);
@@ -166,10 +239,10 @@ export default function Home() {
       replyToVoice("Entry sync ke liye pending hai.", true);
     } else if (saved?.conflict) {
       voicePending.current = { ...action, summary: "Udhar ka naya repayment split dekhein aur dobara confirm karein." };
-      setVoiceDraft(voicePending.current);
+      setVoiceStatus("reviewing"); setVoiceDraft(voicePending.current);
       replyToVoice(voicePending.current.summary, true);
     } else {
-      setVoiceDraft(action);
+      setVoiceStatus("reviewing"); setVoiceDraft(action);
       voicePending.current = action;
       replyToVoice("Save confirm nahi hua. Draft dekhein aur dobara koshish karein.", true);
     }
@@ -187,6 +260,9 @@ export default function Home() {
   const refresh = useCallback(async () => {
     try { const latest = await api("/api/ledger"); setData(latest); await cacheSnapshot(latest); } catch (e) { setMessage((e as Error).message); }
   }, []);
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "end" });
+  }, [chatMessages]);
   async function refreshCustomer(customerId: string) {
     try {
       const latest = await api(`/api/ledger?customerId=${encodeURIComponent(customerId)}`) as Partial<Data>;
@@ -300,7 +376,11 @@ export default function Home() {
     setSession(null); setData(emptyData); setSelected(null);
   }
   async function save(body: unknown) {
+    if (actionBusyRef.current) return { inProgress: true };
+    actionBusyRef.current = true;
+    setActionBusy(true);
     try {
+      if (voiceSessionActive.current && typeof body === "object" && body && "action" in body && ["entry", "payment", "correction"].includes(String(body.action))) setVoiceStatus("saving");
       const result = await postLedger(body);
       if (result.conflict && typeof body === "object" && body && "action" in body && body.action === "correction") {
         if (targetEntry && typeof result.currentAmountPaise === "number") {
@@ -311,6 +391,7 @@ export default function Home() {
         return result;
       }
       if (result.conflict) { setPaymentAllocations(result.allocations); setMessage("Udhar repayment split ready. Review it and confirm again."); return result; }
+      if (["entry", "payment", "correction"].includes(String((body as Record<string, unknown>)?.action))) setVoiceStatus("synced");
       const record = typeof body === "object" && body ? body as Record<string, unknown> : {};
       const affectedCustomerId = typeof record.customerId === "string" ? record.customerId : record.action === "correction" ? targetEntry?.customer_id : undefined;
       if (["entry", "payment", "correction"].includes(String(record.action)) && affectedCustomerId) await refreshCustomer(affectedCustomerId);
@@ -324,9 +405,14 @@ export default function Home() {
         setPendingCount((await pendingWrites()).length);
         setDialog(null); setConfirm(false);
         setMessage("Pending sync");
+        if (voiceSessionActive.current) setVoiceStatus("saving");
         return { pending: true };
       }
+      if (voiceSessionActive.current) setVoiceStatus("error");
       setMessage((e as Error).message);
+    } finally {
+      actionBusyRef.current = false;
+      setActionBusy(false);
     }
   }
   function openEntry(kind: "khata" | "udhar" = ledger) {
@@ -371,8 +457,14 @@ export default function Home() {
   }
   function stopVoice() {
     voiceSessionActive.current = false;
+    voiceGeneration.current += 1;
+    voiceStarting.current = false;
+    playbackGeneration.current += 1;
+    playbackSource.current?.stop();
+    playbackSource.current = null;
     window.speechSynthesis?.cancel();
     closeVoiceCapture();
+    setVoiceStatus("idle");
   }
   function editVoiceDraft() {
     const action = voicePending.current;
@@ -398,12 +490,21 @@ export default function Home() {
     setVoiceReply("Details badal kar nayi confirmation dein.");
   }
   async function startVoice() {
+    if (voiceStarting.current) { stopVoice(); return; }
     if (listening) { stopVoice(); return; }
+    voiceStarting.current = true;
+    const generation = ++voiceGeneration.current;
+    finalTurnHandled.current = false;
     voiceSessionActive.current = true;
+    setVoiceStatus("connecting");
     try {
       playbackContext.current ??= new AudioContext();
       void playbackContext.current.resume();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!voiceSessionActive.current || generation !== voiceGeneration.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       const address = process.env.NODE_ENV === "development" ? `ws://${location.hostname}:3001` : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/voice`;
       const socket = new WebSocket(address);
       const context = new AudioContext();
@@ -417,6 +518,7 @@ export default function Home() {
       voiceRef.current = { socket, stream, context, processor };
       setTranscript("");
       setListening(true);
+      setVoiceStatus("listening");
       let relayReady = false;
       let lastFinalTranscript = "";
       processor.onaudioprocess = event => {
@@ -435,13 +537,17 @@ export default function Home() {
       };
       socket.onmessage = async event => {
         const result = JSON.parse(event.data);
-        if (result.event === "relay.ready") relayReady = true;
+        if (generation !== voiceGeneration.current) return;
+        if (result.event === "relay.ready") { relayReady = true; setVoiceStatus("listening"); }
         if (result.event === "transcript.partial") setTranscript(result.text);
         if (result.event === "transcript.final") {
-          if (typeof result.text !== "string" || result.text === lastFinalTranscript) return;
+          if (typeof result.text !== "string" || result.text === lastFinalTranscript || finalTurnHandled.current) return;
+          finalTurnHandled.current = true;
           lastFinalTranscript = result.text;
           closeVoiceCapture();
           setTranscript(result.text);
+          appendChatMessage("shopkeeper", result.text);
+          setVoiceStatus("understanding");
           const liveData = data;
           if (customerChoices.length > 0) {
             const answer = result.text.trim().toLowerCase().replace(/[।.!?,]/g, "").trim();
@@ -508,13 +614,18 @@ export default function Home() {
               confirmedVoiceCustomer.current = null;
               return;
             }
-            const customerCandidates = rankCustomers(parsed.spokenCustomerName || parsed.customerName, liveData.customers.filter(c => c.active));
+            const spokenCustomer = parsed.spokenCustomerName || parsed.customerName;
+            const customerCandidates = rankCustomers(spokenCustomer, liveData.customers.filter(c => c.active));
             let matches = customerCandidates.filter(match => match.exact).map(match => match.customer);
             const confirmedId = confirmedVoiceCustomer.current;
             if (confirmedId) {
               const confirmed = liveData.customers.find(c => c.id === confirmedId && c.active);
-              if (confirmed) matches = [confirmed];
-              confirmedVoiceCustomer.current = null;
+              if (confirmed && samePinnedCustomer(spokenCustomer, confirmed.name)) matches = [confirmed];
+              else confirmedVoiceCustomer.current = null;
+            }
+            if (!matches.length && voiceCustomer.current && samePinnedCustomer(spokenCustomer, voiceCustomer.current.name)) {
+              const pinned = liveData.customers.find(c => c.id === voiceCustomer.current?.id && c.active);
+              if (pinned) { matches = [pinned]; confirmedVoiceCustomer.current = pinned.id; }
             }
             if (!matches.length && customerCandidates.length && customerCandidates[0].score >= 0.68) {
               const candidate = customerCandidates[0].customer;
@@ -537,7 +648,7 @@ export default function Home() {
               replyToVoice(`Ek se zyada ${parsed.spokenCustomerName || parsed.customerName} mile. Naam, ID bolkar ya screen par chun kar batayein.`);
               return;
             }
-            if (matches.length === 1) voiceCustomer.current = { id: matches[0].id, name: parsed.customerName };
+            if (matches.length === 1) voiceCustomer.current = { id: matches[0].id, name: matches[0].name };
             const normalizeProduct = (value: string) => value.normalize("NFKC").toLocaleLowerCase("hi-IN").replace(/[\s\p{P}\p{S}]+/gu, "");
             const spokenItem = normalizeProduct(parsed.item);
             const productMatches = liveData.products.filter(p => p.active && [p.name, ...(p.aliases || [])].some(label => normalizeProduct(label) === spokenItem));
@@ -581,7 +692,7 @@ export default function Home() {
                 const split = allocations.map(a => `${liveData.entries.find(e => e.id === a.entryId)?.item || "एंट्री"} ${a.amountPaise / 100} रुपये`).join(", ");
                 const summary = `${matches[0].name} के ${parsed.ledger === "khata" ? formatMonth(period) + " खाते" : "उधार"} में ${amountPaise / 100} रुपये ${parsed.paymentMode} भुगतान ${displayDate(date)} को दर्ज करूँ? ${split ? "बँटवारा " + split + "." : ""} हाँ या नहीं बोलिए।`;
                 voicePending.current = { summary, payload: { action: "payment", id: crypto.randomUUID(), customerId: matches[0].id, ledger: parsed.ledger, businessDate: date, period: parsed.ledger === "khata" ? period : null, amountPaise, mode: parsed.paymentMode, expectedAllocations: allocations } };
-                setVoiceDraft(voicePending.current);
+                setVoiceStatus("reviewing"); setVoiceDraft(voicePending.current);
                 replyToVoice(summary);
               } else {
                 const period = /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date.slice(0, 7) : today().slice(0, 7);
@@ -616,7 +727,7 @@ export default function Home() {
               const nextAmount = Math.round(parsed.amountRupees * 100);
               const summary = `${matches[0].name} की ${displayDate(target.business_date)} वाली ${target.item} एंट्री ${money(target.amount_paise)} से ${money(nextAmount)} करूँ? कारण: ${parsed.reason}. हाँ या नहीं बोलिए।`;
               voicePending.current = { summary, payload: { action: "correction", id: crypto.randomUUID(), entryId: target.id, expectedAmountPaise: target.amount_paise, newAmountPaise: nextAmount, reason: parsed.reason, customerId: target.customer_id, ledger: target.ledger, period: target.period } };
-              setVoiceDraft(voicePending.current);
+              setVoiceStatus("reviewing"); setVoiceDraft(voicePending.current);
               replyToVoice(summary);
               return;
             }
@@ -640,7 +751,7 @@ export default function Home() {
             setDraft({ id: String(payload.id), customerId: matches[0].id, ledger: parsed.ledger, businessDate: date, item: parsed.item, productId: product?.id || null, quantity: String(quantityMilli / 1000), unit, unitPrice: String(unitPricePaise / 100), entryMethod: "voice" });
             setConfirm(true);
             setDialog("entry");
-            setVoiceDraft(voicePending.current);
+            setVoiceStatus("reviewing"); setVoiceDraft(voicePending.current);
             replyToVoice(summary);
           } catch (error) {
             const detail = (error as Error).message;
@@ -653,27 +764,33 @@ export default function Home() {
       };
       socket.onerror = () => { stopVoice(); setMessage("Voice connection unavailable."); replyToVoice("आवाज़ की सेवा नहीं जुड़ पाई। कृपया दोबारा कोशिश कीजिए।", false); };
     } catch {
-      setMessage("Microphone unavailable.");
-      replyToVoice("माइक नहीं खुल पाया। कृपया माइक की अनुमति दें और फिर से बोलें।", false);
+      if (generation === voiceGeneration.current) {
+        setVoiceStatus("error");
+        setMessage("Microphone unavailable.");
+        replyToVoice("माइक नहीं खुल पाया। कृपया माइक की अनुमति दें और फिर से बोलें।", false);
+      }
+    } finally {
+      if (generation === voiceGeneration.current) voiceStarting.current = false;
     }
   }
 
-  const voiceAssist = <Box sx={{ mt: 2, p: 1.5, borderRadius: 2, bgcolor: "#f4f8ff" }}><Typography variant="body2" role="status">{listening ? "सुन रहा हूँ… बोलिए, या रोकने के लिए दबाएँ।" : "इस फ़ॉर्म के साथ भी बोलकर जानकारी दे सकते हैं।"}</Typography>{transcript && <Typography sx={{ mt: 0.5 }} color="text.secondary">आपने कहा: {transcript}</Typography>}{voiceReply && <Typography sx={{ mt: 0.5 }}>{voiceReply}</Typography>}{customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}{voiceDraft && <Card variant="outlined" sx={{ mt: 1 }}><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar"><Button variant="contained" onClick={() => void confirmVoiceAction()}>Confirm</Button><Button onClick={editVoiceDraft}>Edit</Button><Button color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); setVoiceReply("Entry cancel kar di. Aap baat jaari rakh sakte hain."); }}>Cancel entry</Button></div></CardContent></Card>}<Button sx={{ mt: 0.5 }} variant="outlined" onClick={() => void startVoice()}>{listening ? "सुनना रोकें" : "बोलकर जारी रखें"}</Button></Box>;
+  const voiceAssist = <Box sx={{ mt: 2, p: 1.5, borderRadius: 2, bgcolor: "#f4f8ff" }}><Typography variant="body2" role="status" aria-live="polite" aria-atomic="true">{voiceStatusText[voiceStatus].label} · {voiceStatusText[voiceStatus].detail}</Typography>{transcript && <Typography sx={{ mt: 0.5 }} color="text.secondary">आपने कहा: {transcript}</Typography>}{voiceReply && <Typography sx={{ mt: 0.5 }}>{voiceReply}</Typography>}{customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}{voiceDraft && <Card variant="outlined" sx={{ mt: 1 }}><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar"><Button variant="contained" onClick={() => void confirmVoiceAction()}>Confirm</Button><Button onClick={editVoiceDraft}>Edit</Button><Button color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); setVoiceReply("Entry cancel kar di. Aap baat jaari rakh sakte hain."); }}>Cancel entry</Button></div></CardContent></Card>}<Button sx={{ mt: 0.5 }} variant="outlined" onClick={() => void startVoice()}>{listening ? "सुनना रोकें" : "बोलकर जारी रखें"}</Button></Box>;
 
   if (loading) return <main className="shell"><div className="top"><span className="brand">Pandey Doodh Bhandar</span></div><p>Loading…</p></main>;
   if (!session) return <main className="shell"><div className="top"><span className="brand">Pandey Doodh Bhandar</span></div><Box sx={{ maxWidth: 400, mx: "auto", mt: 8 }}><Typography variant="h4" fontWeight={800} gutterBottom>Apna khata dekhein</Typography><Typography color="text.secondary" sx={{ mb: 3 }}>Shopkeeper ya customer sign in karein</Typography><div className="form-grid"><FormControl fullWidth><InputLabel>Sign in as</InputLabel><Select value={login.role} label="Sign in as" onChange={e => setLogin({ ...login, role: e.target.value })}><MenuItem value="shopkeeper">Shopkeeper</MenuItem><MenuItem value="customer">Customer</MenuItem></Select></FormControl>{login.role === "shopkeeper" ? <TextField label="Password" type="password" value={login.password} onChange={e => setLogin({ ...login, password: e.target.value })} /> : <><TextField label="Customer ID" value={login.code} onChange={e => setLogin({ ...login, code: e.target.value })} /><TextField label="PIN" type="password" value={login.pin} onChange={e => setLogin({ ...login, pin: e.target.value })} /></>}<Button variant="contained" size="large" onClick={doLogin}>Sign in</Button></div></Box><Snackbar open={!!message} autoHideDuration={5000} onClose={() => setMessage("")}><Alert severity="error">{message}</Alert></Snackbar></main>;
 
   if (session.role === "customer") return <Statement customer={data.customers[0]} entries={data.entries} payments={data.payments} allocations={data.allocations} audit={data.audit} logout={logout} />;
 
-  return <main className="shell">
+  return <main className="shell" aria-busy={actionBusy} onClickCapture={event => { if (actionBusyRef.current && event.target instanceof Element && event.target.closest("button")) { event.preventDefault(); event.stopPropagation(); } }}>
     <header className="top"><span className="brand">Pandey Doodh Bhandar</span><div className="toolbar">{session.role === "shopkeeper" && <Chip size="small" color={pendingCount || !online ? "warning" : "success"} label={pendingCount ? `${pendingCount} Pending sync` : online ? "Synced" : "Offline"} />}{pendingCount > 0 && <PendingItems customers={data.customers} entries={data.entries} onChange={() => { void pendingWrites().then(items => setPendingCount(items.length)); void refresh(); }} />}<Button onClick={logout} aria-label="Sign out"><LogoutIcon /></Button></div></header>
-    {tab === 0 && <section className="voice-center"><button className={`orb ${listening ? "listening" : ""}`} onClick={startVoice} aria-label={listening ? "Stop listening" : "Tap to speak"} aria-pressed={listening} aria-describedby="voice-example" /><h1>Pandey Doodh Bhandar</h1><p id="voice-example">Jaise: “Aaj Ramesh ke khate mein ek litre doodh likho.”</p><div className="voice-action"><Button variant="outlined" size="large" onClick={startVoice} startIcon={<MicNoneIcon />}>{listening ? "Stop listening" : "Tap to speak"}</Button><Button onClick={() => openEntry("khata")}>Manual entry</Button></div>{(transcript || voiceReply) && <Card><CardContent><Typography role="status" aria-live={listening ? "off" : "polite"} aria-atomic="true">{transcript || (listening ? "Sun raha hoon…" : "")}</Typography>{voiceReply && <p>{voiceReply}</p>}</CardContent></Card>}{customerSuggestion && <Card variant="outlined" sx={{ mt: 2, textAlign: "left" }}><CardContent><Typography fontWeight={700}>Kya aap {customerSuggestion.name} ji ki baat kar rahe hain?</Typography><Typography color="text.secondary">Customer ID: {customerSuggestion.code} · {customerSuggestion.locality || "Locality not set"}</Typography><div className="toolbar" style={{ marginTop: 14 }}><Button variant="contained" onClick={confirmCustomerSuggestion}>Haan, ye customer</Button><Button onClick={rejectCustomerSuggestion}>Nahi</Button></div></CardContent></Card>}{voiceDraft && <Card variant="outlined" sx={{ mt: 2, textAlign: "left" }}><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar" style={{ marginTop: 14 }}><Button variant="contained" onClick={async () => { const action = voicePending.current; if (!action) return; voicePending.current = null; setVoiceDraft(null); const saved = await save(action.payload); if (saved?.id) speakSavedBalance(action.payload, saved); else replyToVoice(saved?.pending ? "एंट्री सिंक के लिए रुकी है।" : "हिसाब सेव नहीं हुआ। कृपया दोबारा जाँचिए।", false); }}>Confirm</Button><Button onClick={editVoiceDraft}>Edit</Button><Button color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); voiceConversation.current = []; replyToVoice("ठीक है, यह एंट्री रद्द कर दी।", false); }}>Cancel</Button></div></CardContent></Card>}</section>}
+    {actionBusy && <div className="action-busy" role="status"><span className="busy-spinner" />Processing your update…</div>}
+    {tab === 0 && <section className="voice-center"><button className={`orb ${listening ? "listening" : ""}`} onClick={startVoice} aria-label={listening ? "Stop listening" : "Tap to speak"} aria-pressed={listening} aria-describedby="voice-example">{listening ? <GraphicEqOutlinedIcon /> : <MicNoneIcon />}</button><h1>Pandey Doodh Bhandar</h1><p id="voice-example">Jaise: “Aaj Ramesh ke khate mein ek litre doodh likho.”</p><div className={`voice-state voice-state-${voiceStatus}`} role="status" aria-live="polite" aria-atomic="true"><span className="voice-state-icon">{voiceStatus === "listening" || voiceStatus === "speaking" ? <GraphicEqOutlinedIcon /> : voiceStatus === "connecting" || voiceStatus === "understanding" || voiceStatus === "saving" ? <HourglassTopOutlinedIcon /> : voiceStatus === "reviewing" ? <AccountBalanceWalletOutlinedIcon /> : voiceStatus === "synced" ? <CheckCircleOutlineIcon /> : voiceStatus === "error" ? <ErrorOutlineIcon /> : <MicNoneIcon />}</span><span><strong>{voiceStatusText[voiceStatus].label}</strong><small>{voiceStatusText[voiceStatus].detail}</small></span></div><div className="voice-action"><Button variant="outlined" size="large" onClick={startVoice} startIcon={<MicNoneIcon />}>{listening ? "Stop listening" : "Tap to speak"}</Button><Button onClick={() => openEntry("khata")}>Manual entry</Button></div><div className="chat-thread" role="log" aria-label="Voice conversation" aria-live="polite">{chatMessages.length ? chatMessages.map(item => <div className={`chat-row ${item.role}`} key={item.id}><div className={`chat-bubble ${item.role}`}>{item.text}</div></div>) : <div className="chat-row assistant"><div className="chat-bubble assistant"><strong>Namaste 👋</strong><span>Customer, item, quantity aur Khata ya Udhar boliye.</span></div></div>}<div ref={chatEndRef} /></div>{customerSuggestion && <Card variant="outlined" sx={{ mt: 2, textAlign: "left" }}><CardContent><Typography fontWeight={700}>Kya aap {customerSuggestion.name} ji ki baat kar rahe hain?</Typography><Typography color="text.secondary">Customer ID: {customerSuggestion.code} · {customerSuggestion.locality || "Locality not set"}</Typography><div className="toolbar" style={{ marginTop: 14 }}><Button variant="contained" onClick={confirmCustomerSuggestion}>Haan, ye customer</Button><Button onClick={rejectCustomerSuggestion}>Nahi</Button></div></CardContent></Card>}{voiceDraft && <Card variant="outlined" sx={{ mt: 2, textAlign: "left" }}><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar" style={{ marginTop: 14 }}><Button variant="contained" onClick={async () => { const action = voicePending.current; if (!action) return; voicePending.current = null; setVoiceDraft(null); const saved = await save(action.payload); if (saved?.id) speakSavedBalance(action.payload, saved); else replyToVoice(saved?.pending ? "एंट्री सिंक के लिए रुकी है।" : "हिसाब सेव नहीं हुआ। कृपया दोबारा जाँचिए।", false); }}>Confirm</Button><Button onClick={editVoiceDraft}>Edit</Button><Button color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); voiceConversation.current = []; replyToVoice("ठीक है, यह एंट्री रद्द कर दी।", false); }}>Cancel</Button></div></CardContent></Card>}</section>}
     {tab === 0 && monthlyDuesPage && <Card variant="outlined" sx={{ mb: 2 }}><CardContent><Typography fontWeight={700}>{formatMonth(monthlyDuesPage.period)} · {monthlyDuesPage.customerCount} customers · total {money(monthlyDuesPage.totalPaise)}</Typography>{monthlyDuesPage.customers.map(person => <div className="ledger-line" key={person.id}><span>{person.name} · ID {person.code} · {person.locality || "—"}</span><strong>{money(person.balancePaise)}</strong></div>)}{monthlyDuesPage.nextOffset !== null && <Button onClick={() => void loadMoreMonthlyDues()}>Aur dikhayein</Button>}</CardContent></Card>}
     {tab === 0 && customerChoices.length > 0 && <Card variant="outlined" sx={{ mb: 2 }}><CardContent><Typography fontWeight={700}>Sahi customer chunein</Typography>{customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}</CardContent></Card>}
     {tab === 0 && productChoices.length > 0 && <Card variant="outlined" sx={{ mb: 2 }}><CardContent><Typography fontWeight={700}>Sahi product chunein</Typography>{productChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceProduct(candidate)}>{candidate.name} · {candidate.unit} · {money(candidate.price_paise)} / {candidate.unit}</Button>)}</CardContent></Card>}
     {(tab === 1 || tab === 2) && <section>{selected ? <><Button startIcon={<ArrowBackIcon />} onClick={() => { setSelected(null); setMonth(null); }}>Customers</Button><h1 className="page-title">{customer?.name}</h1><p className="muted">{customer?.locality || customer?.code} · {ledger === "khata" ? `Monthly Khata · starts ${customer?.start_date ? displayDate(customer.start_date) : "—"}` : "Udhar"}</p>{customer && <ManageCustomer key={customer.id} customer={customer} save={save} />}<div className="summary"><span>{ledger === "khata" && month ? formatMonth(month) : ledger === "khata" ? "Total Khata" : "Total Udhar"} baaki</span><Typography variant="h4" fontWeight={800}>{money(balance(selected, ledger, month || undefined))}</Typography>{ledger === "khata" && month && <div>{balance(selected, ledger, month) === 0 ? "Paid" : linePayments.length ? "Part-paid" : "Unpaid"} · Total {money(lineItems.reduce((sum,e) => sum + e.amount_paise, 0))} · Paid {money(linePayments.reduce((sum,p) => sum + p.amount_paise, 0))}</div>}</div>{ledger === "khata" && <div className="toolbar"><Button variant={!month ? "contained" : "outlined"} size="small" onClick={() => setMonth(null)}>All</Button>{months.map(value => <Button key={value} variant={month === value ? "contained" : "outlined"} size="small" onClick={() => setMonth(value)}>{formatMonth(value)}</Button>)}</div>}<div className="toolbar" style={{ marginTop: 18 }}><Button variant="contained" startIcon={<AddIcon />} onClick={() => openEntry(ledger)}>Entry</Button><Button variant="outlined" onClick={() => { setPayment({ id: crypto.randomUUID(), amount: "", mode: "cash", date: today(), period: selectedPeriod }); setPaymentAllocations([]); setDialog("payment"); }}>Record payment</Button></div><h2 className="section">Entries</h2>{lineItems.length === 0 && <div className="empty"><strong>Koi entry nahi</strong><Button onClick={() => openEntry(ledger)}>Pehli entry jodein</Button></div>}{lineItems.map(e => <div className="ledger-line" key={e.id}><div><strong>{e.item}</strong><small className="muted">{displayDate(e.business_date)} · {e.quantity} {e.unit}</small>{e.review_status !== "clear" && <div className="pill">{e.review_status}</div>}<div><button className="small-action" onClick={() => { setTargetEntry(e); setCorrection({ amount: (e.amount_paise / 100).toFixed(2), reason: "" }); setCorrectionOperationId(crypto.randomUUID()); setDialog("correction"); }}>Correct / review</button></div></div><span className="amount">{money(e.amount_paise)}{ledger === "udhar" && <small className="muted" style={{display:"block"}}>Baaki {money(e.amount_paise - data.allocations.filter(a => a.entry_id === e.id).reduce((sum,a) => sum + a.amount_paise, 0))}</small>}</span></div>)}<h2 className="section">Payments</h2>{linePayments.map(p => <div className="ledger-line" key={p.id}><div><strong>{displayDate(p.business_date)}</strong><small className="muted">{p.mode} {p.period && "· " + formatMonth(p.period)}</small></div><span className="amount">−{money(p.amount_paise)}</span></div>)}</> : <><div className="toolbar" style={{ justifyContent: "space-between" }}><h1 className="page-title">{tab === 1 ? "Monthly Khata" : "Udhar"}</h1><Button onClick={() => setDialog("customer")} startIcon={<AddIcon />}>Customer</Button></div><p className="muted">{tab === 1 ? "Customer accounts" : "Alag udhar ledger"}</p><TextField className="search" fullWidth placeholder="Customer ka naam khojein" value={search} onChange={e => setSearch(e.target.value)} />{visibleCustomers.length === 0 && <div className="empty"><strong>Koi customer nahi mila</strong><Button onClick={() => setDialog("customer")}>Pehla customer jodein</Button></div>}{visibleCustomers.map(c => <button className="customer-row" key={c.id} onClick={() => { setSelected(c.id); setMonth(null); }}><span><strong>{c.name}</strong><small>{c.locality || c.code} · {tab === 1 ? "Monthly Khata" : "Udhar"}</small></span><span className="amount">{money(balance(c.id, ledger))} baaki <ChevronRightIcon sx={{ verticalAlign: "middle" }} /></span></button>)}</>}</section>}
     {tab === 3 && <History audit={data.audit} customers={data.customers} />}
-    {tab === 1 && !selected && <ManageProducts products={data.products} save={save} />}<nav className="nav"><BottomNavigation showLabels value={tab} onChange={(_, value) => { setTab(value); setSelected(null); setMonth(null); setSearch(""); }}><BottomNavigationAction label="Voice" icon={<MicNoneIcon />} /><BottomNavigationAction label="Khata" icon={<MenuBookOutlinedIcon />} /><BottomNavigationAction label="Udhar" icon={<SavingsOutlinedIcon />} /><BottomNavigationAction label="History" icon={<HistoryIcon />} /></BottomNavigation></nav>
+    {tab === 1 && !selected && <ManageProducts products={data.products} save={save} />}<nav className="nav"><BottomNavigation showLabels={false} value={tab} onChange={(_, value) => { setTab(value); setSelected(null); setMonth(null); setSearch(""); }}><BottomNavigationAction label="Voice" aria-label="Voice" icon={<MicNoneIcon sx={{ color: "#e94b3c" }} />} /><BottomNavigationAction label="Khata" aria-label="Khata" icon={<MenuBookOutlinedIcon sx={{ color: "#4361ee" }} />} /><BottomNavigationAction label="Udhar" aria-label="Udhar" icon={<SavingsOutlinedIcon sx={{ color: "#15955b" }} />} /><BottomNavigationAction label="History" aria-label="History" icon={<HistoryIcon sx={{ color: "#9757d7" }} />} /></BottomNavigation></nav>
     <Dialog open={dialog === "customer"} onClose={() => setDialog(null)} fullWidth><DialogTitle>Naya customer</DialogTitle><DialogContent><div className="form-grid"><TextField label="Naam" value={customerForm.name} onChange={e => setCustomerForm({ ...customerForm, name: e.target.value })} /><TextField label="Customer ID" value={customerForm.code} onChange={e => setCustomerForm({ ...customerForm, code: e.target.value })} /><TextField label="Locality" value={customerForm.locality} onChange={e => setCustomerForm({ ...customerForm, locality: e.target.value })} /><TextField label="PIN (4–8 digits)" type="password" value={customerForm.pin} onChange={e => setCustomerForm({ ...customerForm, pin: e.target.value })} /><TextField label="Khata start date" type="date" InputLabelProps={{ shrink: true }} value={customerForm.startDate} onChange={e => setCustomerForm({ ...customerForm, startDate: e.target.value })} /></div>{voiceAssist}</DialogContent><DialogActions><Button onClick={() => setDialog(null)}>Cancel</Button><Button onClick={async () => { const id = crypto.randomUUID(); const result = await save({ action: "customer", id, ...customerForm }); if (result?.id && voiceConversation.current.length) { voiceCustomer.current = { id, name: customerForm.name }; confirmedVoiceCustomer.current = id; setCustomerForm({ ...customerForm, pin: "" }); replyToVoice("Customer add ho gaya. Ab isi entry ki baaki details batayein.", true); } }}>Add customer</Button></DialogActions></Dialog>
     <Dialog open={dialog === "entry"} onClose={() => setDialog(null)} fullWidth><DialogTitle>{confirm ? "Entry confirm karein" : "Nayi entry"}</DialogTitle><DialogContent>{confirm ? <Card variant="outlined"><CardContent><Typography fontWeight={800}>{data.customers.find(c => c.id === draft.customerId)?.name} ke {draft.ledger} mein {money(Math.round(total * 100))} add karein?</Typography><p>{draft.item} · {draft.quantity} {draft.unit} · {displayDate(draft.businessDate)}</p></CardContent></Card> : <div className="form-grid"><FormControl fullWidth><InputLabel>Customer</InputLabel><Select value={draft.customerId} label="Customer" onChange={e => setField("customerId", e.target.value)}>{data.customers.filter(c => c.active).map(c => <MenuItem key={c.id} value={c.id}>{c.name} · {c.locality || c.code}</MenuItem>)}</Select></FormControl><FormControl fullWidth><InputLabel>Ledger</InputLabel><Select value={draft.ledger} label="Ledger" onChange={e => setField("ledger", e.target.value)}><MenuItem value="khata">Monthly Khata</MenuItem><MenuItem value="udhar">Udhar</MenuItem></Select></FormControl><TextField label="Item / product" value={draft.item} onChange={e => setField("item", e.target.value)} /><div className="toolbar">{data.products.filter(p => p.active).map(p => <Chip key={p.id} label={`${p.name} · ₹${(p.price_paise / 100).toFixed(2)} / ${p.unit}`} onClick={() => setDraft(previous => ({ ...previous, item: p.name, productId: p.id, unit: p.unit, unitPrice: (p.price_paise / 100).toString() }))} />)}<Button onClick={() => setDialog("product")}>+ Product</Button></div><TextField label="Quantity" type="number" value={draft.quantity} onChange={e => setField("quantity", e.target.value)} /><TextField label="Unit" value={draft.unit} onChange={e => setField("unit", e.target.value)} /><TextField label="Price per unit (₹)" type="number" value={draft.unitPrice} onChange={e => setField("unitPrice", e.target.value)} /><TextField label="Date" type="date" InputLabelProps={{ shrink: true }} value={draft.businessDate} onChange={e => setField("businessDate", e.target.value)} /><strong>Total {money(Math.round(total * 100) || 0)}</strong></div>}{voiceAssist}</DialogContent><DialogActions><Button onClick={() => setDialog(null)}>Cancel</Button>{confirm ? <><Button onClick={() => setConfirm(false)}>Edit</Button><Button variant="contained" onClick={saveEntry}>Confirm</Button></> : <Button variant="contained" disabled={!draft.customerId || !draft.ledger || !draft.item || !(total > 0)} onClick={() => setConfirm(true)}>Review</Button>}</DialogActions></Dialog>
     <Dialog open={dialog === "product"} onClose={() => setDialog("entry")} fullWidth><DialogTitle>Naya product</DialogTitle><DialogContent><div className="form-grid"><TextField label="Product naam" value={productForm.name} onChange={e => setProductForm({ ...productForm, name: e.target.value })} /><TextField label="Spoken names / aliases (comma separated)" value={productForm.aliases} onChange={e => setProductForm({ ...productForm, aliases: e.target.value })} /><TextField label="Unit" value={productForm.unit} onChange={e => setProductForm({ ...productForm, unit: e.target.value })} /><TextField label="Default price (₹)" type="number" value={productForm.price} onChange={e => setProductForm({ ...productForm, price: e.target.value })} /></div>{voiceAssist}</DialogContent><DialogActions><Button onClick={() => setDialog("entry")}>Cancel</Button><Button onClick={async () => { await save({ action: "product", id: crypto.randomUUID(), name: productForm.name, unit: productForm.unit, aliases: productForm.aliases.split(",").map(alias => alias.trim()).filter(Boolean), pricePaise: parseRupees(productForm.price) }); setDialog("entry"); }}>Save</Button></DialogActions></Dialog>
