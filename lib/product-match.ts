@@ -60,3 +60,10 @@ export function normalizeUnit(value: string) {
   if (["piece", "pieces", "pc", "pcs", "item", "items"].includes(unit)) return "piece";
   return unit;
 }
+
+export function extractQuotedAmountRupees(transcript: string) {
+  const amount = transcript.match(/(?:₹|\brs\.?\s*|\brupees?\s*|\brupay(?:e)?\s*|रुपये?\s*|रु\.?\s*)(\d+(?:[.,]\d+)?)/iu)
+    || transcript.match(/(\d+(?:[.,]\d+)?)\s*(?:rupees?|rupay(?:e)?|रुपये?|रु\.?)/iu)
+    || transcript.match(/\b(\d+(?:[.,]\d+)?)\s+ka\b/iu);
+  return amount ? Number(amount[1].replace(",", ".")) || 0 : 0;
+}

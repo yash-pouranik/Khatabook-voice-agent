@@ -22,6 +22,7 @@ The Agents SDK documents that `toolChoice: "required"` requires a tool call but 
 4. A failed customer match asks for the saved full name/ID. The new-customer form opens only after an explicit add-customer request. No-match is never interpreted as permission to create.
 5. The application validates all required fields and displays exact customer, ledger, date, item, quantity, unit and total. Only explicit confirmation reaches the ledger endpoint.
 6. The ledger endpoint remains authoritative for authorization, idempotency, paise arithmetic, conflict detection and receipt acknowledgment.
+7. When a charge needs customer confirmation, keep the typed parse and original transcript in a pending task. “Yes” binds the chosen customer to that task and opens its financial review; it must not ask the shopkeeper to repeat the product, quantity or date. Keep the confirmed customer on pronoun/follow-up turns and switch only when another customer is explicitly named. A non-answer during financial review leaves the exact review intact.
 
 ## Model instructions
 
@@ -36,6 +37,8 @@ Each completed run logs only model name, number of model turns, tool names, inte
 | Scenario | Expected harness behavior |
 | --- | --- |
 | “Ratan ji ke khate mein aaj ka doodh likh do 1 litre”, with saved Ratan Vyas and saved Doodh/Dahi products | Search saved customer; resolve Ratan as a candidate for explicit confirmation when the surname was not spoken; match Doodh from the transcript/catalog; use its saved unit/price; never open new-customer form because lookup was uncertain. |
+| “Ratan ji ke khaate mein ek litre doodh aaj add kar do” → confirm Ratan Vyas | Bind the original parsed charge to Ratan Vyas and show one exact review immediately. Never ask for the entry details again. |
+| “Main pehle se bata chuka hoon” while entry is under review | Keep the pending review and say the previously spoken details are already in it. Do not clear the draft or start a new interpretation. |
 | Two Ratan customers | Show names/IDs and wait for a deliberate choice before exposing balances or preparing a financial draft. |
 | Doodh and Dahi both spoken / uncertain product | Show catalog choices and do not guess. |
 | Product match but no saved price | Ask price only; do not ask for a known unit. |

@@ -27,9 +27,17 @@ export function explicitlyRequestsNewCustomer(text: string) {
 }
 
 export function customerNameFromTranscript(text: string) {
-  const match = text.match(/(.+?)\s+(?:ke|ki)\s+(?:khate|khata|account)\b/i);
+  const match = text.match(/(.+?)\s+(?:ke|ki)\s+(?:khaate|khate|khata|account)\b/i) || text.match(/(.+?)\s+ne\s+(?=(?:aaj|kal|today|yesterday|ek|do|\d|doodh|dudh|dahi|milk|curd)\b)/i);
   if (!match?.[1]) return "";
   return match[1].replace(/^(?:aaj|kal|today|yesterday|mere|hamare|please|ab)\s+/i, "").trim().split(/\s+/).slice(-3).join(" ");
+}
+
+export function matchesPinnedCustomer(spoken: string, saved: string) {
+  const query = normalize(spoken);
+  const name = normalize(saved);
+  const queryWords = query.split(" ").filter(word => word && !["ji", "jee", "जी"].includes(word));
+  const nameWords = name.split(" ").filter(Boolean);
+  return !query || query === name || name.startsWith(`${query} `) || query.startsWith(`${name} `) || (queryWords.length === 1 && queryWords[0] === nameWords[0]);
 }
 
 export function rankCustomers<T extends CustomerMatchInput>(query: string, customers: T[]): RankedCustomer<T>[] {

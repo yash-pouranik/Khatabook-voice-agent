@@ -21,8 +21,8 @@ import PendingItems from "./pending";
 import { ManageCustomer, ManageProducts } from "./manage";
 import { cacheSnapshot, clearSnapshot, loadSnapshot, pendingWrites, queueWrite, removePending } from "@/lib/offline";
 import { postLedger } from "@/lib/financial";
-import { customerNameFromTranscript, explicitlyRequestsNewCustomer, rankCustomers } from "@/lib/customer-match";
-import { matchCatalogProducts, normalizeUnit } from "@/lib/product-match";
+import { customerNameFromTranscript, explicitlyRequestsNewCustomer, matchesPinnedCustomer, rankCustomers } from "@/lib/customer-match";
+import { extractQuotedAmountRupees, matchCatalogProducts, normalizeUnit } from "@/lib/product-match";
 
 type Customer = { id: string; code: string; name: string; locality: string; start_date: string; active: boolean };
 type Product = { id: string; name: string; unit: string; aliases?: string[]; price_paise: number; active: boolean };
@@ -36,6 +36,7 @@ type Session = { role: "shopkeeper" | "customer"; customerId?: string };
 type Draft = { id: string; customerId: string; ledger: "khata" | "udhar" | ""; businessDate: string; item: string; productId: string | null; quantity: string; unit: string; unitPrice: string; entryMethod: "manual" | "voice" };
 type VoiceStatus = "idle" | "connecting" | "listening" | "understanding" | "speaking" | "reviewing" | "saving" | "synced" | "error";
 type ChatMessage = { id: string; role: "shopkeeper" | "assistant"; text: string };
+type InterpretedVoiceTask = { intent: string; customerName: string; spokenCustomerName: string; item: string; quantity: number; unit: string; amountRupees: number; date: string; ledger: "khata" | "udhar" | "unknown"; productMatches?: Product[] };
 const voiceStatusText: Record<VoiceStatus, { label: string; detail: string }> = {
   idle: { label: "Ready", detail: "Tap the mic and tell me the entry." },
   connecting: { label: "Connecting", detail: "Microphone and voice service are connecting." },
@@ -54,11 +55,7 @@ const displayDate = (s: string) => new Date(s.slice(0, 10) + "T12:00:00+05:30").
 const formatMonth = (s: string) => new Date(s + "-01T12:00:00+05:30").toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "Asia/Kolkata" });
 const parseRupees = (value: string) => Math.round(Number(value) * 100);
 const normalizeCustomerName = (value: string) => value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("en-IN").replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
-const samePinnedCustomer = (spoken: string, saved: string) => {
-  const query = normalizeCustomerName(spoken);
-  const name = normalizeCustomerName(saved);
-  return !query || query === name || name.startsWith(`${query} `) || query.startsWith(`${name} `);
-};
+const politeCustomerName = (name: string) => /(?:\bji|जी)$/iu.test(name.trim()) ? name.trim() : `${name.trim()} ji`;
 const newDraft = (): Draft => ({ id: crypto.randomUUID(), customerId: "", ledger: "khata", businessDate: today(), item: "", productId: null, quantity: "1", unit: "item", unitPrice: "", entryMethod: "manual" });
 
 async function api(path: string, body?: unknown) {
@@ -114,6 +111,7 @@ export default function Home() {
   const voicePending = useRef<{ payload: Record<string, unknown>; summary: string } | null>(null);
   const voiceCustomer = useRef<{ id: string; name: string } | null>(null);
   const suggestedCustomer = useRef<Customer | null>(null);
+  const pendingCustomerTask = useRef<{ customerId: string | null; transcript: string; parsed: InterpretedVoiceTask } | null>(null);
   const confirmedVoiceCustomer = useRef<string | null>(null);
   const selectedVoiceProduct = useRef<Product | null>(null);
   const actionBusyRef = useRef(false);
@@ -170,6 +168,75 @@ export default function Home() {
       }
     }
   }
+  function resumeConfirmedCustomerTask(candidate: Customer) {
+    const pending = pendingCustomerTask.current;
+    if (!pending || (pending.customerId && pending.customerId !== candidate.id)) return false;
+    pendingCustomerTask.current = null;
+    const { parsed, transcript } = pending;
+    if (parsed.intent !== "charge") return false;
+
+    const productCandidates = parsed.productMatches?.length ? parsed.productMatches : data.products;
+    const productMatch = matchCatalogProducts(productCandidates, parsed.item, transcript);
+    if (!selectedVoiceProduct.current && productMatch.length > 1) {
+      pendingCustomerTask.current = { ...pending, customerId: candidate.id };
+      setProductChoices(productMatch.slice(0, 6).map(match => ({ ...match.product, active: match.product.active !== false })));
+      replyToVoice("Doodh aur Dahi dono catalog mein mile. Sahi product screen par chun lijiye.", false);
+      return true;
+    }
+    const product = selectedVoiceProduct.current || (productMatch.length === 1 ? productMatch[0].product : undefined);
+    selectedVoiceProduct.current = null;
+    const item = product?.name || parsed.item;
+    const quantityMatch = transcript.match(/\b(\d+(?:\.\d+)?)\s*(?:litre|liter|litres|liters|ltr|l|ml|kg|kilo|gram|g)\b/i)
+      || transcript.match(/\b(ek|एक|one|do|दो|two)\s+(?:litre|liter|litres|liters|ltr|l|ml|kg|kilo|gram|g)\b/i);
+    const wordsToQuantity: Record<string, number> = { ek: 1, एक: 1, one: 1, do: 2, दो: 2, two: 2 };
+    const quantity = parsed.quantity > 0 ? parsed.quantity : quantityMatch ? Number(quantityMatch[1]) || wordsToQuantity[quantityMatch[1]] || 0 : 0;
+    const spokenUnit = parsed.unit || (quantityMatch ? quantityMatch[0].replace(quantityMatch[1], "").trim() : "");
+    const unit = product?.unit || spokenUnit;
+    const lowerTranscript = transcript.toLocaleLowerCase("hi-IN");
+    const ledger = parsed.ledger !== "unknown" ? parsed.ledger
+      : /(?:khata|khate|khaate|खाता|खाते)/iu.test(transcript) ? "khata"
+      : /(?:udhar|उधार)/iu.test(transcript) ? "udhar" : "unknown";
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date
+      : /(?:\baaj\b|आज|\btoday\b)/iu.test(lowerTranscript) ? today() : "";
+    if (product && spokenUnit && normalizeUnit(spokenUnit) !== normalizeUnit(product.unit)) {
+      pendingCustomerTask.current = { ...pending, customerId: candidate.id, parsed: { ...parsed, unit: spokenUnit } };
+      replyToVoice(`${politeCustomerName(candidate.name)} ke liye ${product.name} ki saved unit ${product.unit} hai, aur aapne ${spokenUnit} bola. Kaunsi unit rakhoon?`);
+      return true;
+    }
+    if (!item || !quantity || !unit || ledger === "unknown" || !date) {
+      pendingCustomerTask.current = { ...pending, customerId: candidate.id };
+      const missing = !item ? "Kaunsa product add karna hai?" : !quantity ? "Kitni quantity likhoon?" : !unit ? "Kis unit mein?" : ledger === "unknown" ? "Khata mein ya Udhar?" : "Kis date ki entry hai?";
+      replyToVoice(missing);
+      return true;
+    }
+    const quotedPaise = Math.round(extractQuotedAmountRupees(transcript) * 100);
+    const unitPricePaise = quotedPaise > 0 ? Math.round(quotedPaise * 1000 / Math.round(quantity * 1000))
+      : product && normalizeUnit(product.unit) === normalizeUnit(unit) ? product.price_paise : 0;
+    if (!unitPricePaise) {
+      pendingCustomerTask.current = { ...pending, customerId: candidate.id };
+      replyToVoice(`Entry ki details mil gayi. ${item} ka saved bhav nahi mila. Kya rate hai?`);
+      return true;
+    }
+    const quantityMilli = Math.round(quantity * 1000);
+    const amountPaise = Math.round(quantityMilli * unitPricePaise / 1000);
+    if (quotedPaise > 0 && amountPaise !== quotedPaise) {
+      pendingCustomerTask.current = { ...pending, customerId: candidate.id };
+      replyToVoice(`Boli hui total rakam ${money(quotedPaise)} aur saved rate se bani rakam ${money(amountPaise)} alag hain. Kaunsi rakam sahi hai?`);
+      return true;
+    }
+    const summary = `${candidate.name}, ${candidate.locality || candidate.code}, ke ${ledger === "khata" ? "मासिक खाते" : "उधार"} में ${displayDate(date)} को ${quantity} ${unit} ${item} के ${money(amountPaise)} जोड़ूँ? Haan ya nahi boliye.`;
+    const payload = { action: "entry", id: crypto.randomUUID(), customerId: candidate.id, ledger, businessDate: date, item, productId: product?.id || null, quantityMilli, unit, unitPricePaise, amountPaise, entryMethod: "voice" };
+    voiceCustomer.current = { id: candidate.id, name: candidate.name };
+    voicePending.current = { summary, payload };
+    setSelected(candidate.id);
+    setDraft({ id: payload.id, customerId: candidate.id, ledger, businessDate: date, item, productId: product?.id || null, quantity: String(quantity), unit, unitPrice: String(unitPricePaise / 100), entryMethod: "voice" });
+    setConfirm(true);
+    setDialog("entry");
+    setVoiceStatus("reviewing");
+    setVoiceDraft(voicePending.current);
+    replyToVoice(summary);
+    return true;
+  }
   function confirmCustomerSuggestion() {
     const candidate = suggestedCustomer.current;
     if (!candidate) return;
@@ -181,7 +248,7 @@ export default function Home() {
     voiceCustomer.current = { id: candidate.id, name: candidate.name };
     voiceConversation.current.push(`Assistant suggested ${candidate.name}, customer ID ${candidate.code}. Shopkeeper confirmed this customer.`);
     setCustomerSuggestion(null);
-    replyToVoice(`${candidate.name} ji, ID ${candidate.code}, select ho gaye. Ab hisaab ki baaki details bataiye.`, true);
+    if (!resumeConfirmedCustomerTask(candidate)) replyToVoice(`${politeCustomerName(candidate.name)}, ID ${candidate.code}, select ho gaye.`, true);
   }
   function chooseVoiceCustomer(candidate: Customer) {
     if (voiceCustomer.current?.id === candidate.id && confirmedVoiceCustomer.current === candidate.id && customerChoices.length === 0) return;
@@ -193,7 +260,7 @@ export default function Home() {
     voiceConversation.current.push(`Assistant offered customer ${candidate.name}, ID ${candidate.code}. Shopkeeper selected this profile.`);
     setCustomerChoices([]);
     setCustomerSuggestion(null);
-    replyToVoice(`${candidate.name} ji, ID ${candidate.code}, select ho gaye. Ab baaki details batayein.`, true);
+    if (!resumeConfirmedCustomerTask(candidate)) replyToVoice(`${politeCustomerName(candidate.name)}, ID ${candidate.code}, select ho gaye.`, true);
   }
   function chooseVoiceProduct(candidate: Product) {
     if (selectedVoiceProduct.current?.id === candidate.id && productChoices.length === 0) return;
@@ -203,6 +270,9 @@ export default function Home() {
     selectedVoiceProduct.current = candidate;
     setProductChoices([]);
     voiceConversation.current.push(`Shopkeeper selected catalog product ${candidate.name}, unit ${candidate.unit}, saved price ${candidate.price_paise / 100} rupees per unit.`);
+    const pending = pendingCustomerTask.current;
+    const customer = pending?.customerId ? data.customers.find(person => person.id === pending.customerId && person.active) : null;
+    if (customer && resumeConfirmedCustomerTask(customer)) return;
     replyToVoice(`${candidate.name}, ${candidate.unit}, ${money(candidate.price_paise)} प्रति ${candidate.unit} चुना। अब ग्राहक और मात्रा बताइए।`, true);
   }
   async function loadMoreMonthlyDues() {
@@ -597,11 +667,16 @@ export default function Home() {
               setVoiceDraft(null);
               voiceConversation.current = [];
               voiceCustomer.current = null;
+              confirmedVoiceCustomer.current = null;
               replyToVoice("ठीक है, यह एंट्री रद्द कर दी।", false);
               return;
             }
-            voicePending.current = null;
-            setVoiceDraft(null);
+            const explicitDraftEdit = /(?:\b(?:edit|change|correct|update|badal|badlo|sudhar|galat|instead|replace)\b|बदल|सुधार|गलत)/iu.test(result.text);
+            if (!explicitDraftEdit) {
+              setVoiceDraft(voicePending.current);
+              replyToVoice("Haan, aapki pehle boli hui details draft mein hain. Sahi hain to Haan boliye; badalni hain to Edit dabaiye.", true);
+              return;
+            }
           }
           try {
             const confirmedForRequest = confirmedVoiceCustomer.current;
@@ -609,6 +684,11 @@ export default function Home() {
             if (parsed.readResult?.customers && typeof parsed.readResult.customerCount === "number") setMonthlyDuesPage(parsed.readResult as MonthlyDuesPage);
             voiceConversation.current.push(result.text);
             if (parsed.answer && (parsed.intent === "balance" || parsed.intent === "other")) {
+              if (voicePending.current) {
+                setVoiceDraft(voicePending.current);
+                replyToVoice("Pichhli entry abhi review mein hai. Details sahi hon to Haan boliye; badalni ho to Edit dabaiye.", true);
+                return;
+              }
               replyToVoice(parsed.answer, false);
               voiceConversation.current = [];
               voiceCustomer.current = null;
@@ -620,24 +700,34 @@ export default function Home() {
             const extractedCandidates = rankCustomers(extractedCustomer, liveData.customers.filter(c => c.active));
             const transcriptCandidates = transcriptCustomer ? rankCustomers(transcriptCustomer, liveData.customers.filter(c => c.active)) : [];
             const useTranscriptFallback = transcriptCandidates.length > 0 && (!extractedCandidates.length || transcriptCandidates[0].score > extractedCandidates[0].score);
-            const spokenCustomer = useTranscriptFallback ? transcriptCustomer : extractedCustomer || transcriptCustomer;
-            const customerCandidates = useTranscriptFallback ? transcriptCandidates : extractedCandidates;
+            let spokenCustomer = useTranscriptFallback ? transcriptCustomer : extractedCustomer || transcriptCustomer;
+            let customerCandidates = useTranscriptFallback ? transcriptCandidates : extractedCandidates;
             let matches = customerCandidates.filter(match => match.exact).map(match => match.customer);
             const confirmedId = confirmedVoiceCustomer.current;
             if (confirmedId) {
               const confirmed = liveData.customers.find(c => c.id === confirmedId && c.active);
-              if (confirmed && samePinnedCustomer(spokenCustomer, confirmed.name)) matches = [confirmed];
-              else confirmedVoiceCustomer.current = null;
+              const explicitlyNamedOtherCustomer = !!transcriptCustomer && !!confirmed && !matchesPinnedCustomer(transcriptCustomer, confirmed.name);
+              if (confirmed && !explicitlyNamedOtherCustomer) {
+                matches = [confirmed];
+                spokenCustomer = confirmed.name;
+                customerCandidates = [{ customer: confirmed, score: 1, exact: true }];
+              } else confirmedVoiceCustomer.current = null;
             }
-            if (!matches.length && voiceCustomer.current && samePinnedCustomer(spokenCustomer, voiceCustomer.current.name)) {
+            if (!matches.length && voiceCustomer.current && (!transcriptCustomer || matchesPinnedCustomer(transcriptCustomer, voiceCustomer.current.name))) {
               const pinned = liveData.customers.find(c => c.id === voiceCustomer.current?.id && c.active);
-              if (pinned) { matches = [pinned]; confirmedVoiceCustomer.current = pinned.id; }
+              if (pinned) {
+                matches = [pinned];
+                spokenCustomer = pinned.name;
+                customerCandidates = [{ customer: pinned, score: 1, exact: true }];
+                confirmedVoiceCustomer.current = pinned.id;
+              }
             }
             if (!matches.length && customerCandidates.length && customerCandidates[0].score >= 0.68) {
               const candidate = customerCandidates[0].customer;
+              pendingCustomerTask.current = { customerId: candidate.id, transcript: result.text, parsed: parsed as InterpretedVoiceTask };
               suggestedCustomer.current = candidate;
               setCustomerSuggestion(candidate);
-              const question = `${parsed.spokenCustomerName || parsed.customerName} naam nahi mila. Kya aap ${candidate.name} ji, ID ${candidate.code}, ki baat kar rahe hain? Haan ya nahi boliye.`;
+              const question = `${parsed.spokenCustomerName || parsed.customerName || transcriptCustomer} naam se ek saved customer mila hai: ${politeCustomerName(candidate.name)}, ID ${candidate.code}. Kya yehi customer hai? Haan ya nahi boliye.`;
               voiceConversation.current.push(`Assistant: Similar customer found: ${candidate.name}, ID ${candidate.code}. Ask for explicit confirmation before using this profile.`);
               replyToVoice(question);
               return;
@@ -649,6 +739,7 @@ export default function Home() {
               else if (voiceCustomer.current?.name.toLowerCase() === parsed.customerName.toLowerCase()) matches = matches.filter(c => c.id === voiceCustomer.current?.id);
             }
             if (matches.length > 1) {
+              pendingCustomerTask.current = { customerId: null, transcript: result.text, parsed: parsed as InterpretedVoiceTask };
               setCustomerChoices(matches);
               voiceConversation.current.push(`Assistant offered these customers for explicit selection: ${matches.map(candidate => `${candidate.name}, ID ${candidate.code}`).join("; ")}.`);
               replyToVoice(`Ek se zyada ${parsed.spokenCustomerName || parsed.customerName} mile. Naam, ID bolkar ya screen par chun kar batayein.`);
@@ -710,6 +801,11 @@ export default function Home() {
               return;
             }
             if (parsed.intent !== "charge" && parsed.intent !== "correction") {
+              if (voicePending.current) {
+                setVoiceDraft(voicePending.current);
+                replyToVoice("Pichhli entry ka draft safe hai aur review mein hai. Confirm karne ke liye Haan, ya badalne ke liye Edit dabaiye.", true);
+                return;
+              }
               replyToVoice("मैं आपकी बात पूरी तरह नहीं समझ पाया। ग्राहक का नाम और क्या जोड़ना है, धीरे-धीरे बताइए। मैं सुनता रहूँगा।");
               return;
             }
@@ -750,7 +846,7 @@ export default function Home() {
             if (!unit) { replyToVoice("मात्रा की इकाई क्या है?"); return; }
             if (product && parsed.unit && normalizeUnit(parsed.unit) !== normalizeUnit(product.unit)) { replyToVoice(`${product.name} ki saved unit ${product.unit} hai. Kya isi unit mein entry karni hai?`); return; }
             const quantityMilli = Math.round(parsed.quantity * 1000);
-            const quotedAmount = Math.round(parsed.amountRupees * 100);
+            const quotedAmount = Math.round(extractQuotedAmountRupees(result.text) * 100);
             const unitPricePaise = quotedAmount > 0 ? Math.round(quotedAmount * 1000 / quantityMilli) : product && normalizeUnit(product.unit) === normalizeUnit(unit) ? product.price_paise : 0;
             if (!unitPricePaise) { replyToVoice("इसकी कीमत कितने रुपये है?"); return; }
             const amountPaise = Math.round(quantityMilli * unitPricePaise / 1000);
@@ -796,7 +892,7 @@ export default function Home() {
   return <main className="shell" aria-busy={actionBusy} onClickCapture={event => { if (actionBusyRef.current && event.target instanceof Element && event.target.closest("button")) { event.preventDefault(); event.stopPropagation(); } }}>
     <header className="top"><span className="brand">Pandey Doodh Bhandar</span><div className="toolbar">{session.role === "shopkeeper" && <Chip size="small" color={pendingCount || !online ? "warning" : "success"} label={pendingCount ? `${pendingCount} Pending sync` : online ? "Synced" : "Offline"} />}{pendingCount > 0 && <PendingItems customers={data.customers} entries={data.entries} onChange={() => { void pendingWrites().then(items => setPendingCount(items.length)); void refresh(); }} />}<Button onClick={logout} aria-label="Sign out"><LogoutIcon /></Button></div></header>
     {actionBusy && <div className="action-busy" role="status"><span className="busy-spinner" />Processing your update…</div>}
-    {tab === 0 && <section className="voice-center"><button className={`orb ${listening ? "listening" : ""}`} onClick={startVoice} aria-label={listening ? "Stop listening" : "Tap to speak"} aria-pressed={listening} aria-describedby="voice-example">{listening ? <GraphicEqOutlinedIcon /> : <MicNoneIcon />}</button><h1>Pandey Doodh Bhandar</h1><p id="voice-example">Jaise: “Aaj Ramesh ke khate mein ek litre doodh likho.”</p><div className={`voice-state voice-state-${voiceStatus}`} role="status" aria-live="polite" aria-atomic="true"><span className="voice-state-icon">{voiceStatus === "listening" || voiceStatus === "speaking" ? <GraphicEqOutlinedIcon /> : voiceStatus === "connecting" || voiceStatus === "understanding" || voiceStatus === "saving" ? <HourglassTopOutlinedIcon /> : voiceStatus === "reviewing" ? <AccountBalanceWalletOutlinedIcon /> : voiceStatus === "synced" ? <CheckCircleOutlineIcon /> : voiceStatus === "error" ? <ErrorOutlineIcon /> : <MicNoneIcon />}</span><span><strong>{voiceStatusText[voiceStatus].label}</strong><small>{voiceStatusText[voiceStatus].detail}</small></span></div><div className="voice-action"><Button variant="outlined" size="large" onClick={startVoice} startIcon={<MicNoneIcon />}>{listening ? "Stop listening" : "Tap to speak"}</Button><Button onClick={() => openEntry("khata")}>Manual entry</Button></div><div className="chat-thread" role="log" aria-label="Voice conversation" aria-live="polite">{chatMessages.length ? chatMessages.map(item => <div className={`chat-row ${item.role}`} key={item.id}><div className={`chat-bubble ${item.role}`}>{item.text}</div></div>) : <div className="chat-row assistant"><div className="chat-bubble assistant"><strong>Namaste 👋</strong><span>Customer, item, quantity aur Khata ya Udhar boliye.</span></div></div>}<div ref={chatEndRef} /></div>{customerSuggestion && <Card variant="outlined" sx={{ mt: 2, textAlign: "left" }}><CardContent><Typography fontWeight={700}>Kya aap {customerSuggestion.name} ji ki baat kar rahe hain?</Typography><Typography color="text.secondary">Customer ID: {customerSuggestion.code} · {customerSuggestion.locality || "Locality not set"}</Typography><div className="toolbar" style={{ marginTop: 14 }}><Button variant="contained" onClick={confirmCustomerSuggestion}>Haan, ye customer</Button><Button onClick={rejectCustomerSuggestion}>Nahi</Button></div></CardContent></Card>}{voiceDraft && <Card variant="outlined" sx={{ mt: 2, textAlign: "left" }}><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar" style={{ marginTop: 14 }}><Button variant="contained" onClick={async () => { const action = voicePending.current; if (!action) return; voicePending.current = null; setVoiceDraft(null); const saved = await save(action.payload); if (saved?.id) speakSavedBalance(action.payload, saved); else replyToVoice(saved?.pending ? "एंट्री सिंक के लिए रुकी है।" : "हिसाब सेव नहीं हुआ। कृपया दोबारा जाँचिए।", false); }}>Confirm</Button><Button onClick={editVoiceDraft}>Edit</Button><Button color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); voiceConversation.current = []; replyToVoice("ठीक है, यह एंट्री रद्द कर दी।", false); }}>Cancel</Button></div></CardContent></Card>}</section>}
+    {tab === 0 && <section className="voice-center"><button className={`orb ${listening ? "listening" : ""}`} onClick={startVoice} aria-label={listening ? "Stop listening" : "Tap to speak"} aria-pressed={listening} aria-describedby="voice-example">{listening ? <GraphicEqOutlinedIcon /> : <MicNoneIcon />}</button><h1>Pandey Doodh Bhandar</h1><p id="voice-example">Jaise: “Aaj Ramesh ke khate mein ek litre doodh likho.”</p><div className={`voice-state voice-state-${voiceStatus}`} role="status" aria-live="polite" aria-atomic="true"><span className="voice-state-icon">{voiceStatus === "listening" || voiceStatus === "speaking" ? <GraphicEqOutlinedIcon /> : voiceStatus === "connecting" || voiceStatus === "understanding" || voiceStatus === "saving" ? <HourglassTopOutlinedIcon /> : voiceStatus === "reviewing" ? <AccountBalanceWalletOutlinedIcon /> : voiceStatus === "synced" ? <CheckCircleOutlineIcon /> : voiceStatus === "error" ? <ErrorOutlineIcon /> : <MicNoneIcon />}</span><span><strong>{voiceStatusText[voiceStatus].label}</strong><small>{voiceStatusText[voiceStatus].detail}</small></span></div><div className="voice-action"><Button variant="outlined" size="large" onClick={startVoice} startIcon={<MicNoneIcon />}>{listening ? "Stop listening" : "Tap to speak"}</Button><Button onClick={() => openEntry("khata")}>Manual entry</Button></div><div className="chat-thread" role="log" aria-label="Voice conversation" aria-live="polite">{chatMessages.length ? chatMessages.map(item => <div className={`chat-row ${item.role}`} key={item.id}><div className={`chat-bubble ${item.role}`}>{item.text}</div></div>) : <div className="chat-row assistant"><div className="chat-bubble assistant"><strong>Namaste 👋</strong><span>Customer, item, quantity aur Khata ya Udhar boliye.</span></div></div>}<div ref={chatEndRef} /></div>{customerSuggestion && <Card variant="outlined" sx={{ mt: 2, textAlign: "left" }}><CardContent><Typography fontWeight={700}>Kya aap {politeCustomerName(customerSuggestion.name)} ki baat kar rahe hain?</Typography><Typography color="text.secondary">Customer ID: {customerSuggestion.code} · {customerSuggestion.locality || "Locality not set"}</Typography><div className="toolbar" style={{ marginTop: 14 }}><Button variant="contained" onClick={confirmCustomerSuggestion}>Haan, ye customer</Button><Button onClick={rejectCustomerSuggestion}>Nahi</Button></div></CardContent></Card>}{voiceDraft && <Card variant="outlined" sx={{ mt: 2, textAlign: "left" }}><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar" style={{ marginTop: 14 }}><Button variant="contained" onClick={async () => { const action = voicePending.current; if (!action) return; voicePending.current = null; setVoiceDraft(null); const saved = await save(action.payload); if (saved?.id) speakSavedBalance(action.payload, saved); else replyToVoice(saved?.pending ? "एंट्री sync के लिए रुकी है।" : "हिसाब सेव नहीं हुआ। कृपया दोबारा जाँचिए।", false); }}>Confirm</Button><Button onClick={editVoiceDraft}>Edit</Button><Button color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); voiceConversation.current = []; replyToVoice("ठीक है, यह एंट्री रद्द कर दी।", false); }}>Cancel</Button></div></CardContent></Card>}</section>}
     {tab === 0 && monthlyDuesPage && <Card variant="outlined" sx={{ mb: 2 }}><CardContent><Typography fontWeight={700}>{formatMonth(monthlyDuesPage.period)} · {monthlyDuesPage.customerCount} customers · total {money(monthlyDuesPage.totalPaise)}</Typography>{monthlyDuesPage.customers.map(person => <div className="ledger-line" key={person.id}><span>{person.name} · ID {person.code} · {person.locality || "—"}</span><strong>{money(person.balancePaise)}</strong></div>)}{monthlyDuesPage.nextOffset !== null && <Button onClick={() => void loadMoreMonthlyDues()}>Aur dikhayein</Button>}</CardContent></Card>}
     {tab === 0 && customerChoices.length > 0 && <Card variant="outlined" sx={{ mb: 2 }}><CardContent><Typography fontWeight={700}>Sahi customer chunein</Typography>{customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}</CardContent></Card>}
     {tab === 0 && productChoices.length > 0 && <Card variant="outlined" sx={{ mb: 2 }}><CardContent><Typography fontWeight={700}>Sahi product chunein</Typography>{productChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceProduct(candidate)}>{candidate.name} · {candidate.unit} · {money(candidate.price_paise)} / {candidate.unit}</Button>)}</CardContent></Card>}
