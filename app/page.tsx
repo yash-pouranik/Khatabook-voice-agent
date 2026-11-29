@@ -1064,7 +1064,18 @@ export default function Home() {
           <span>{voiceStatusText[voiceStatus].label}</span>
         </div>
         <div className="chat-thread" role="log" aria-label="Voice conversation" aria-live="polite">
-          {chatMessages.length ? chatMessages.map(item => <div className={`chat-row ${item.role}`} key={item.id}><div className={`chat-bubble ${item.role}`}>{item.text}</div></div>) : <div className="chat-row assistant"><div className="chat-bubble assistant"><strong>Namaste</strong><span>Boliye, main sun raha hoon.</span></div></div>}
+          {chatMessages.length ? chatMessages.map(item => <div className={`chat-row ${item.role}`} key={item.id}><div className={`chat-bubble ${item.role}`}>{item.text}</div></div>) : <div className="voice-welcome">
+            <span className="voice-welcome-mark" aria-hidden="true">✦</span>
+            <span className="voice-welcome-label">PANDEY DOODH BHANDAR</span>
+            <h1>Hisaab, bas bolkar.</h1>
+            <p className="voice-welcome-greeting">नमस्ते! आज का हिसाब बताइए।</p>
+            <div className="voice-examples" aria-label="उदाहरण">
+              <span>Ramesh ka balance batao</span>
+              <span>Aaj 2 litre doodh khate mein jodo</span>
+              <span>Payment 500 rupaye note karo</span>
+            </div>
+            <p className="voice-welcome-hint">Mic par tap karein aur bolna shuru karein</p>
+          </div>}
           {customerSuggestion && <Card className="chat-attachment" variant="outlined"><CardContent><Typography fontWeight={700}>Kya aap {politeCustomerName(customerSuggestion.name)} ki baat kar rahe hain?</Typography><Typography color="text.secondary">ID {customerSuggestion.code} · {customerSuggestion.locality || "Locality nahi di gayi"}</Typography><div className="toolbar" style={{ marginTop: 10 }}><Button size="small" variant="contained" onClick={confirmCustomerSuggestion}>Haan</Button><Button size="small" onClick={rejectCustomerSuggestion}>Nahi</Button></div></CardContent></Card>}
           {customerChoices.length > 0 && <Card className="chat-attachment" variant="outlined"><CardContent><Typography fontWeight={700}>Sahi customer chunein</Typography>{customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}</CardContent></Card>}
           {productChoices.length > 0 && <Card className="chat-attachment" variant="outlined"><CardContent><Typography fontWeight={700}>Sahi product chunein</Typography>{productChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceProduct(candidate)}>{candidate.name} · {candidate.unit} · {money(candidate.price_paise)} / {candidate.unit}</Button>)}</CardContent></Card>}
