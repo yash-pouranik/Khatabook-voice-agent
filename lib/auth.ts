@@ -49,7 +49,7 @@ export async function setSession(value: Omit<Session, "exp">) {
   (await cookies()).set("khata_session", sign({ ...value, exp: Date.now() + 7 * 86400000 }), {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: process.env.SESSION_COOKIE_SECURE === "true" || (process.env.SESSION_COOKIE_SECURE !== "false" && process.env.NODE_ENV === "production"),
     path: "/",
   });
 }

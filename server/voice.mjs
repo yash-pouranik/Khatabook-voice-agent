@@ -17,7 +17,12 @@ function authorized(request) {
   }
 }
 
-export const server = createServer((_request, response) => {
+export const server = createServer((request, response) => {
+  if (request.method === "GET" && request.url === "/health") {
+    response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    response.end('{"status":"ok"}');
+    return;
+  }
   response.writeHead(404);
   response.end();
 });
