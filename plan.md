@@ -38,6 +38,20 @@ Next ask *“₹50 kis item ke liye?”* Resolve any required quantity, unit, or
 
 Store money as integer paise. Keep the business date separate from creation time. Compute balances from posted charges, corrections, and allocated payments. Cash and online identify how payment was received.
 
+### Product catalog management and agent access
+
+Keep a clearly labeled Product catalog section on the shopkeeper's Khata screen. The UI supports listing active and archived products, creating products with a name, unit, spoken aliases and default price, editing those fields, archiving a product, and restoring an archived product. Archive is the delete operation: it removes a product from future choices while preserving its identity and all historical entries. Record catalog changes in the audit log.
+
+The voice agent receives matching shopkeeper-authorized tools to find/list products, create products, edit only explicitly requested fields, archive and restore uniquely identified products. It must ask for missing create fields and resolve ambiguous products before a write. A `count_customers` tool returns the exact count of active saved customers. Saved catalog lookup uses the same Hindi/Hinglish-aware product matching as the app.
+
+When a charge needs a price clarification, keep a structured pending charge and an explicit `awaiting: price` state. The agent interprets the spoken per-unit rate into `unitPriceRupees`; the application converts it to paise and fills that pending charge, then shows the complete customer/product/quantity/unit/rate/total for review. Do not send the rate back through a fresh interpretation as if there were no pending question.
+
+### Agent intent and tools
+
+Send every final spoken turn to the agent together with the current pending workflow. The agent classifies confirmations, rejections, selections, cancellation, edits and clarification replies into a structured `turnAction`; do not use fixed-string comparisons on spoken text for these decisions. It also extracts customer, product, amount, unit, quantity, ledger and date, and chooses catalog entities by returned IDs. The client checks that an action matches the pending workflow and that selected IDs are among the offered records. Code remains responsible for permission checks, domain validation, exact financial review, idempotency and server-acknowledged writes.
+
+The active agent tool registry is: `find_customers`, `find_products`, `count_customers`, `list_products`, `create_product`, `update_product`, `delete_product` (archive), `restore_product`, `get_customer_balance`, `get_monthly_dues`, and `get_customer_history`. Customer creation starts a form because the private PIN must be entered there. Charge, payment and correction intents produce drafts; the application posts them only after explicit reviewed confirmation. Do not describe those final writes as direct agent tools unless they are implemented and exposed in the registry.
+
 ## Build sequence
 
 1. **Manual bookkeeping.** Use Next.js, TypeScript, Material UI, and PostgreSQL. Run PostgreSQL locally for development and host the deployed prototype database on Neon, using the free plan for synthetic demo data. Deploy the web app on Vercel and connect it to Neon through environment variables. Implement shopkeeper authentication, customer and product setup, both ledgers, payments, History, and the private customer statement. Hash PINs, rate-limit sign-in, and enforce role and customer access on the server. The first milestone is a manual itemized purchase appearing in the correct customer's statement with the correct balance. [Neon free plan](https://neon.com/blog/neon-free-plan-1-gb-per-project) · [Vercel database integration](https://vercel.com/docs/marketplace-storage)
@@ -47,7 +61,8 @@ Store money as integer paise. Keep the business date separate from creation time
 
 ## Acceptance checks
 
-- **Voice and confirmation.** Exercise clear Hindi/Hinglish speech, two customers named Sharma ji, an unknown customer, a missing item or price, and a changed quantity. The intended customer and final reviewed amount must match the posted entry. Cancellation leaves the ledger untouched.
+- **Voice and confirmation.** Exercise clear Hindi/Hinglish speech, two customers named Sharma ji, an unknown customer, confirmation variants such as “haan yahi hai,” a missing item or price, and a changed quantity. One confirmation must resolve the saved customer and continue the original task without repeating customer search. The intended customer and final reviewed amount must match the posted entry. Cancellation leaves the ledger untouched.
+- **Products and agent tools.** Create, list, edit, archive and restore products in the UI and through the agent. Verify active catalog matching works for Hindi and Hinglish names, a spoken rate fills the pending charge exactly once, and archived products disappear from new choices while prior entries remain unchanged. Ask the agent for the active customer count and compare it with the saved customer list.
 - **Monthly Khata.** Start a customer mid-month, cross the first of the next month, collect a partial payment against the older month, and compare both statements and aggregate dues to exact paise amounts.
 - **Udhar.** Apply the ₹100 repayment example. Verify each purchase remainder, payment date and mode, and the customer's separate Khata balance.
 - **History and customer access.** Correct a posted line and locate the original and revision using History filters. Sign in as two different customers and verify that each can read only their own records. Verify customer credentials cannot submit changes.

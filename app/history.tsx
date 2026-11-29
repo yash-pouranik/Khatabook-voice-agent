@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, TextField } from "@mui/material";
 
-type Audit = { id: string; customer_id: string; record_type: string; record_id: string; action: string; before_value: unknown; after_value: unknown; reason: string; actor?: string; created_at: string };
+type Audit = { id: string; customer_id: string | null; record_type: string; record_id: string; action: string; before_value: unknown; after_value: unknown; reason: string; actor?: string; created_at: string };
 type Customer = { id: string; name: string; code: string; locality: string };
 const money = (paise: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(paise / 100);
 
@@ -23,7 +23,7 @@ export default function History({ audit, customers }: { audit: Audit[]; customer
   const details = selected ? audit.filter(event => event.record_type === selected.record_type && event.record_id === selected.record_id) : [];
   function display(value: unknown) {
     if (!value || typeof value !== "object") return "—";
-    const labels: Record<string, string> = { amount_paise: "Amount", amountPaise: "Amount", business_date: "Date", ledger: "Ledger", item: "Product", quantity: "Quantity", unit: "Unit", unit_price_paise: "Price per unit", period: "Khata month", mode: "Payment mode", status: "Review status" };
+    const labels: Record<string, string> = { amount_paise: "Amount", amountPaise: "Amount", business_date: "Date", ledger: "Ledger", item: "Product", name: "Product name", quantity: "Quantity", unit: "Unit", aliases: "Spoken aliases", price_paise: "Default price", pricePaise: "Default price", unit_price_paise: "Price per unit", period: "Khata month", mode: "Payment mode", status: "Review status", active: "Active" };
     return Object.entries(value as Record<string, unknown>).filter(([key]) => !["id", "customer_id", "product_id", "created_at", "entryMethod", "customerId", "productId", "customer_id", "actor"].includes(key)).map(([key, item]) => <div key={key}>{labels[key] || key.replaceAll("_", " ")}: {typeof item === "number" && key.toLowerCase().includes("paise") ? money(item) : typeof item === "object" ? JSON.stringify(item) : String(item)}</div>);
   }
   return <section>
@@ -32,7 +32,7 @@ export default function History({ audit, customers }: { audit: Audit[]; customer
       <TextField select label="Customer" value={customer} onChange={e => setCustomer(e.target.value)}><MenuItem value="">Sabhi customers</MenuItem>{customers.map(c => <MenuItem value={c.id} key={c.id}>{c.name} · {c.locality || c.code}</MenuItem>)}</TextField>
       <TextField label="Date" type="date" InputLabelProps={{ shrink: true }} value={date} onChange={e => setDate(e.target.value)} />
       <TextField label="Month" type="month" InputLabelProps={{ shrink: true }} value={month} onChange={e => setMonth(e.target.value)} />
-      <TextField select label="Money / activity" value={type} onChange={e => setType(e.target.value)}><MenuItem value="">Sabhi activities</MenuItem><MenuItem value="entry">Khata / Udhar entries</MenuItem><MenuItem value="payment">Payments / repayments</MenuItem><MenuItem value="correction">Corrections / review</MenuItem><MenuItem value="customer">Customer changes</MenuItem></TextField>
+      <TextField select label="Money / activity" value={type} onChange={e => setType(e.target.value)}><MenuItem value="">Sabhi activities</MenuItem><MenuItem value="entry">Khata / Udhar entries</MenuItem><MenuItem value="payment">Payments / repayments</MenuItem><MenuItem value="correction">Corrections / review</MenuItem><MenuItem value="customer">Customer changes</MenuItem><MenuItem value="product">Product catalog changes</MenuItem></TextField>
     </div>
     {filtered.slice(0, visibleCount).map(event => <div className="ledger-line" key={event.id}><div><strong>{customers.find(c => c.id === event.customer_id)?.name || "Shop activity"}</strong><small className="muted">{event.record_type} · {event.action} · {businessDate(event)} · saved {new Date(event.created_at).toLocaleString("en-IN")}</small>{event.action === "corrected" && <div>{money(Number((event.before_value as Record<string, unknown> | null)?.amount_paise || 0))} → {money(Number((event.after_value as Record<string, unknown> | null)?.amount_paise || 0))} · {event.reason}</div>}</div><Button onClick={() => setSelected(event)}>Details</Button></div>)}
     {filtered.length > visibleCount && <Button onClick={() => setVisibleCount(count => count + 20)}>Aur activity dikhayein</Button>}

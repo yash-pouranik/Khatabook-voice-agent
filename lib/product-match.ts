@@ -2,6 +2,11 @@ export type CatalogProduct = { id: string; name: string; unit: string; aliases?:
 export type ProductMatch = { product: CatalogProduct; score: number; exact: boolean };
 
 const normalize = (value: string) => value.normalize("NFKC").toLocaleLowerCase("hi-IN").replace(/[^\p{L}\p{N}]+/gu, " ").trim().replace(/\s+/g, " ");
+const productSynonyms = new Map<string, string>([
+  ["दूध", "doodh"], ["dudh", "doodh"], ["milk", "doodh"],
+  ["दही", "dahi"], ["curd", "dahi"], ["yogurt", "dahi"], ["yoghurt", "dahi"],
+]);
+const normalizeProductPhrase = (value: string) => normalize(value).split(" ").map(word => productSynonyms.get(word) || word).join(" ");
 
 function editDistance(left: string, right: string) {
   const row = Array.from({ length: right.length + 1 }, (_, index) => index);
@@ -19,11 +24,11 @@ function editDistance(left: string, right: string) {
 
 /** Match a spoken catalog item against both the model's extraction and the original transcript. */
 export function matchCatalogProducts(products: CatalogProduct[], extractedItem: string, transcript: string): ProductMatch[] {
-  const extracted = normalize(extractedItem);
-  const normalizedTranscript = normalize(transcript);
+  const extracted = normalizeProductPhrase(extractedItem);
+  const normalizedTranscript = normalizeProductPhrase(transcript);
   const transcriptWords = normalizedTranscript.split(" ").filter(word => word.length >= 3);
   const matches = products.filter(product => product.active !== false).map(product => {
-    const labels = [product.name, ...(product.aliases || [])].map(normalize).filter(Boolean);
+    const labels = [product.name, ...(product.aliases || [])].map(normalizeProductPhrase).filter(Boolean);
     let score = 0;
     let itemExact = false;
     let transcriptExact = false;

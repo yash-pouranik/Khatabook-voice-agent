@@ -110,13 +110,31 @@ export async function POST(request: Request) {
       }
       if (body.action === "product") {
         const input = z.object({ id: identifier, name: text, unit: text, aliases: z.array(text).max(20).default([]), pricePaise: z.number().int().nonnegative() }).parse(body);
+        const duplicate = await client.query("SELECT id FROM products WHERE active=true AND lower(name)=lower($1)", [input.name]);
+        if (duplicate.rowCount) throw new Error("An active product with this name already exists");
         await client.query("INSERT INTO products(id,name,unit,aliases,price_paise) VALUES($1,$2,$3,$4,$5)", [input.id, input.name, input.unit, input.aliases, input.pricePaise]);
+        await client.query("INSERT INTO audit_events(id,record_type,record_id,action,after_value,actor) VALUES($1,'product',$2,'created',$3,'shopkeeper')", [randomUUID(), input.id, { name: input.name, unit: input.unit, aliases: input.aliases, pricePaise: input.pricePaise }]);
         return { id: input.id };
       }
       if (body.action === "product_update") {
         const input = z.object({ id: identifier, name: text, unit: text, aliases: z.array(text).max(20).default([]), pricePaise: z.number().int().nonnegative(), active: z.boolean() }).parse(body);
+        const prior = await client.query("SELECT id,name,unit,aliases,price_paise,active FROM products WHERE id=$1 FOR UPDATE", [input.id]);
+        if (!prior.rowCount) throw new Error("Product not found");
+        const duplicate = await client.query("SELECT id FROM products WHERE active=true AND lower(name)=lower($1) AND id<>$2", [input.name, input.id]);
+        if (input.active && duplicate.rowCount) throw new Error("An active product with this name already exists");
         const result = await client.query("UPDATE products SET name=$1,unit=$2,aliases=$3,price_paise=$4,active=$5 WHERE id=$6 RETURNING id", [input.name, input.unit, input.aliases, input.pricePaise, input.active, input.id]);
         if (!result.rowCount) throw new Error("Product not found");
+        await client.query("INSERT INTO audit_events(id,record_type,record_id,action,before_value,after_value,actor) VALUES($1,'product',$2,'updated',$3,$4,'shopkeeper')", [randomUUID(), input.id, prior.rows[0], { name: input.name, unit: input.unit, aliases: input.aliases, price_paise: input.pricePaise, active: input.active }]);
+        return { id: input.id };
+      }
+      if (body.action === "product_delete") {
+        const input = z.object({ id: identifier }).parse(body);
+        const prior = await client.query("SELECT id,name,unit,aliases,price_paise,active FROM products WHERE id=$1 FOR UPDATE", [input.id]);
+        if (!prior.rowCount) throw new Error("Product not found");
+        if (prior.rows[0].active) {
+          await client.query("UPDATE products SET active=false WHERE id=$1", [input.id]);
+          await client.query("INSERT INTO audit_events(id,record_type,record_id,action,before_value,after_value,actor) VALUES($1,'product',$2,'archived',$3,$4,'shopkeeper')", [randomUUID(), input.id, prior.rows[0], { ...prior.rows[0], active: false }]);
+        }
         return { id: input.id };
       }
       if (body.action === "entry") {

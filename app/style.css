@@ -75,6 +75,13 @@ main[aria-busy="true"] button { pointer-events:none; opacity:.58; cursor:wait; }
 .ledger-line { border-bottom:1px solid #e8ebef; padding:14px 0; display:flex; justify-content:space-between; align-items:center; gap:12px; }
 .pill { display:inline-block; border-radius:100px; padding:5px 9px; background:var(--warm-strong); color:var(--ink-soft); font-size:12px; font-weight:700; }
 .summary { border:1px solid var(--line); border-radius:20px; background:var(--warm); padding:22px; margin:20px 0; }
+.product-catalog { margin:0 0 28px; padding:18px; border:1px solid var(--line-strong); border-radius:20px; background:var(--warm); }
+.product-catalog .section { color:var(--ink); font-size:19px; letter-spacing:-.02em; text-transform:none; }
+.product-catalog .ledger-line { border-color:var(--line-strong); }
+.product-catalog .ledger-line:last-of-type { border-bottom:0; }
+.product-catalog .ledger-line > span { display:grid; gap:3px; min-width:0; }
+.product-catalog .ledger-line small { line-height:1.4; overflow-wrap:anywhere; }
+.product-catalog .MuiButton-contained { white-space:nowrap; }
 .empty { text-align:center; padding:58px 12px; color:#68717c; }
 .empty strong { display:block; color:#222; font-size:19px; margin-bottom:8px; }
 .toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }

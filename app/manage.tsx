@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Switch, TextField } from "@mui/material";
+import { Button, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Switch, TextField, Typography } from "@mui/material";
+import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
+import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 
 type Customer = { id: string; code: string; name: string; locality: string; active: boolean };
 type Product = { id: string; name: string; unit: string; aliases?: string[]; price_paise: number; active: boolean };
@@ -29,12 +31,41 @@ export function ManageCustomer({ customer, save }: { customer: Customer; save: (
 
 export function ManageProducts({ products, save }: { products: Product[]; save: (body: unknown) => Promise<unknown> }) {
   const [editing, setEditing] = useState<Product | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Product | null>(null);
+  const [draft, setDraft] = useState({ name: "", unit: "litre", aliases: "", price: "" });
+  const activeProducts = products.filter(product => product.active);
+  const archivedProducts = products.filter(product => !product.active);
+  function openCreate() {
+    setDraft({ name: "", unit: "litre", aliases: "", price: "" });
+    setCreating(true);
+  }
   return <>
-    <h2 className="section">Products</h2>
-    {products.map(product => <div className="ledger-line" key={product.id}>
-      <span>{product.name} · ₹{(product.price_paise / 100).toFixed(2)} / {product.unit} {!product.active && "· inactive"}</span>
-      <Button onClick={() => setEditing(product)}>Edit</Button>
-    </div>)}
+    <div className="product-catalog">
+      <div className="toolbar" style={{ justifyContent: "space-between" }}>
+        <div><h2 className="section" style={{ marginTop: 0 }}>Product catalog</h2><Typography color="text.secondary" variant="body2">Saved names, spoken aliases, units and prices used by voice and entries.</Typography></div>
+        <Button variant="contained" startIcon={<AddOutlinedIcon />} onClick={openCreate}>Create product</Button>
+      </div>
+      {activeProducts.length === 0 && <div className="empty"><strong>No active products</strong><Button onClick={openCreate}>Create your first product</Button></div>}
+      {activeProducts.map(product => <div className="ledger-line" key={product.id}>
+        <span><strong>{product.name}</strong><small className="muted">{product.aliases?.length ? `Also heard as ${product.aliases.join(", ")} · ` : ""}₹{(product.price_paise / 100).toFixed(2)} / {product.unit}</small></span>
+        <div className="toolbar"><Button onClick={() => setEditing({ ...product })}>Edit</Button><Button color="error" startIcon={<DeleteOutlineIcon />} onClick={() => setPendingDelete(product)}>Delete</Button></div>
+      </div>)}
+      {archivedProducts.length > 0 && <>
+        <h3 className="section">Archived products</h3>
+        {archivedProducts.map(product => <div className="ledger-line" key={product.id}><span><strong>{product.name}</strong><small className="muted">Archived · ₹{(product.price_paise / 100).toFixed(2)} / {product.unit}</small></span><Button onClick={async () => { await save({ action: "product_update", id: product.id, name: product.name, unit: product.unit, aliases: product.aliases || [], pricePaise: product.price_paise, active: true }); }}>Restore</Button></div>)}
+      </>}
+    </div>
+    <Dialog open={creating} onClose={() => setCreating(false)} fullWidth>
+      <DialogTitle>Create product</DialogTitle>
+      <DialogContent><div className="form-grid">
+        <TextField autoFocus label="Product name" value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} />
+        <TextField label="Spoken names / aliases (comma separated)" value={draft.aliases} onChange={e => setDraft({ ...draft, aliases: e.target.value })} />
+        <TextField label="Unit" value={draft.unit} onChange={e => setDraft({ ...draft, unit: e.target.value })} />
+        <TextField label="Default price (₹)" type="number" inputProps={{ min: 0, step: "0.01" }} value={draft.price} onChange={e => setDraft({ ...draft, price: e.target.value })} />
+      </div></DialogContent>
+      <DialogActions><Button onClick={() => setCreating(false)}>Cancel</Button><Button variant="contained" disabled={!draft.name.trim() || !draft.unit.trim() || draft.price === "" || !Number.isFinite(Number(draft.price)) || Number(draft.price) < 0} onClick={async () => { const result = await save({ action: "product", id: crypto.randomUUID(), name: draft.name.trim(), unit: draft.unit.trim(), aliases: draft.aliases.split(",").map(alias => alias.trim()).filter(Boolean), pricePaise: Math.round(Number(draft.price) * 100) }); if (result) setCreating(false); }}>Create product</Button></DialogActions>
+    </Dialog>
     <Dialog open={!!editing} onClose={() => setEditing(null)} fullWidth>
       <DialogTitle>Product details</DialogTitle>
       {editing && <DialogContent><div className="form-grid">
@@ -45,6 +76,11 @@ export function ManageProducts({ products, save }: { products: Product[]; save: 
         <FormControlLabel control={<Switch checked={editing.active} onChange={e => setEditing({ ...editing, active: e.target.checked })} />} label="Product active" />
       </div></DialogContent>}
       <DialogActions><Button onClick={() => setEditing(null)}>Cancel</Button><Button onClick={async () => { if (editing && await save({ action: "product_update", id: editing.id, name: editing.name, unit: editing.unit, aliases: editing.aliases || [], pricePaise: editing.price_paise, active: editing.active })) setEditing(null); }}>Save</Button></DialogActions>
+    </Dialog>
+    <Dialog open={!!pendingDelete} onClose={() => setPendingDelete(null)}>
+      <DialogTitle>Delete product?</DialogTitle>
+      <DialogContent><Typography>{pendingDelete?.name} will be archived and removed from future choices. Existing entries will keep their original product details.</Typography></DialogContent>
+      <DialogActions><Button onClick={() => setPendingDelete(null)}>Cancel</Button><Button color="error" variant="contained" onClick={async () => { if (pendingDelete && await save({ action: "product_delete", id: pendingDelete.id })) setPendingDelete(null); }}>Delete product</Button></DialogActions>
     </Dialog>
   </>;
 }
