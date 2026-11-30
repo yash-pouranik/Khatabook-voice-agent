@@ -9,6 +9,7 @@ docker compose up --build -d --wait
 ```
 
 Open [http://localhost:8080](http://localhost:8080). The default local shopkeeper password is `local-shopkeeper-password`.
+To test on live URL I submitted?? - use this pass - `PasswordIsSomethingRealInIndore` , I know thisnot to be shared but I have already capped my api keys.
 
 The first build downloads the Node, PostgreSQL and Nginx base images and installs the locked npm dependencies. PostgreSQL data is stored in the `postgres_data` Docker volume and survives container restarts. The app creates its database schema automatically. The web app, database and voice relay stay on a private Docker network; only the proxy is published, bound to localhost. Compose automatically loads optional `.env.local` and `.env` files at runtime; secrets are not copied into the image.
 
