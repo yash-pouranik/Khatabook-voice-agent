@@ -307,9 +307,8 @@ export default function Home() {
     voiceCustomer.current = { id: candidate.id, name: candidate.name };
     voicePending.current = { summary, payload };
     setSelected(candidate.id);
-    setDraft({ id: payload.id, customerId: candidate.id, ledger, businessDate: date, item, productId: product?.id || null, quantity: String(quantity), unit, unitPrice: String(unitPricePaise / 100), entryMethod: "voice" });
-    setConfirm(true);
-    setDialog("entry");
+    setConfirm(false);
+    setDialog(null);
     setVoiceStatus("reviewing");
     setVoiceDraft(voicePending.current);
     replyToVoice(summary);
@@ -379,12 +378,13 @@ export default function Home() {
   }
   async function confirmVoiceAction() {
     const action = voicePending.current;
-    if (!action) return;
+    if (!action || actionBusyRef.current) return;
     voicePending.current = null;
     setVoiceDraft(null);
+    setDialog(null);
     const saved = await save(action.payload);
     if (saved?.id) {
-      replyToVoice("Entry save ho gayi.", true);
+      speakSavedBalance(action.payload, saved);
     } else if (saved?.pending) {
       replyToVoice("Entry sync ke liye pending hai.", true);
     } else if (saved?.conflict) {
@@ -1021,9 +1021,8 @@ export default function Home() {
             const payload = { action: "entry", id: crypto.randomUUID(), customerId: matches[0].id, ledger: parsed.ledger, businessDate: date, item: itemName, productId: product?.id || null, quantityMilli, unit, unitPricePaise, amountPaise, entryMethod: "voice" };
             voicePending.current = { summary, payload };
             setSelected(matches[0].id);
-            setDraft({ id: String(payload.id), customerId: matches[0].id, ledger: parsed.ledger, businessDate: date, item: itemName, productId: product?.id || null, quantity: String(quantityMilli / 1000), unit, unitPrice: String(unitPricePaise / 100), entryMethod: "voice" });
-            setConfirm(true);
-            setDialog("entry");
+            setConfirm(false);
+            setDialog(null);
             setVoiceStatus("reviewing"); setVoiceDraft(voicePending.current);
             replyToVoice(summary);
           } catch (error) {
@@ -1047,7 +1046,13 @@ export default function Home() {
     }
   }
 
-  const voiceAssist = <Box sx={{ mt: 2, p: 1.5, borderRadius: 2, bgcolor: "var(--warm)" }}><Typography variant="body2" role="status" aria-live="polite" aria-atomic="true">{voiceStatusText[voiceStatus].label} · {voiceStatusText[voiceStatus].detail}</Typography>{transcript && <Typography sx={{ mt: 0.5 }} color="text.secondary">आपने कहा: {transcript}</Typography>}{voiceReply && <Typography sx={{ mt: 0.5 }}>{voiceReply}</Typography>}{customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}{voiceDraft && <Card variant="outlined" sx={{ mt: 1 }}><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar"><Button variant="contained" onClick={() => void confirmVoiceAction()}>Confirm</Button><Button onClick={editVoiceDraft}>Edit</Button><Button color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); setVoiceReply("Entry cancel kar di. Aap baat jaari rakh sakte hain."); }}>Cancel entry</Button></div></CardContent></Card>}<Button sx={{ mt: 0.5 }} variant="outlined" onClick={() => void startVoice()}>{listening ? "सुनना रोकें" : "बोलकर जारी रखें"}</Button></Box>;
+  const voiceAssist = <Box sx={{ mt: 2, p: 1.5, borderRadius: 2, bgcolor: "var(--warm)" }}>
+    <Typography variant="body2" role="status" aria-live="polite" aria-atomic="true">{voiceStatusText[voiceStatus].label} · {voiceStatusText[voiceStatus].detail}</Typography>
+    {transcript && <Typography sx={{ mt: 0.5 }} color="text.secondary">आपने कहा: {transcript}</Typography>}
+    {voiceReply && <Typography sx={{ mt: 0.5 }}>{voiceReply}</Typography>}
+    {customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}
+    <Button sx={{ mt: 0.5 }} variant="outlined" onClick={() => void startVoice()}>{listening ? "सुनना रोकें" : "बोलकर जारी रखें"}</Button>
+  </Box>;
 
   if (loading) return <main className="shell"><div className="top"><span className="brand">Pandey Doodh Bhandar</span></div><p>Loading…</p></main>;
   if (!session) return <main className="shell"><div className="top"><span className="brand">Pandey Doodh Bhandar</span>{!installed && <IconButton aria-label="Install app" title="Install app" onClick={() => void installApp()}><InstallMobileOutlinedIcon /></IconButton>}</div><Box sx={{ maxWidth: 400, mx: "auto", mt: 8 }}><Typography variant="h4" fontWeight={800} gutterBottom>Apna khata dekhein</Typography><Typography color="text.secondary" sx={{ mb: 3 }}>Shopkeeper ya customer sign in karein</Typography><div className="form-grid"><FormControl fullWidth><InputLabel>Sign in as</InputLabel><Select value={login.role} label="Sign in as" onChange={e => setLogin({ ...login, role: e.target.value })}><MenuItem value="shopkeeper">Shopkeeper</MenuItem><MenuItem value="customer">Customer</MenuItem></Select></FormControl>{login.role === "shopkeeper" ? <TextField label="Password" type="password" value={login.password} onChange={e => setLogin({ ...login, password: e.target.value })} /> : <><TextField label="Customer ID" value={login.code} onChange={e => setLogin({ ...login, code: e.target.value })} /><TextField label="PIN" type="password" value={login.pin} onChange={e => setLogin({ ...login, pin: e.target.value })} /></>}<Button variant="contained" size="large" onClick={doLogin}>Sign in</Button></div></Box><Snackbar open={!!message} autoHideDuration={5000} onClose={() => setMessage("")}><Alert severity="error">{message}</Alert></Snackbar><Snackbar open={!!installHelp} autoHideDuration={7000} onClose={() => setInstallHelp("")}><Alert severity="info" onClose={() => setInstallHelp("")}>{installHelp}</Alert></Snackbar></main>;
@@ -1079,7 +1084,14 @@ export default function Home() {
           {customerSuggestion && <Card className="chat-attachment" variant="outlined"><CardContent><Typography fontWeight={700}>Kya aap {politeCustomerName(customerSuggestion.name)} ki baat kar rahe hain?</Typography><Typography color="text.secondary">ID {customerSuggestion.code} · {customerSuggestion.locality || "Locality nahi di gayi"}</Typography><div className="toolbar" style={{ marginTop: 10 }}><Button size="small" variant="contained" onClick={confirmCustomerSuggestion}>Haan</Button><Button size="small" onClick={rejectCustomerSuggestion}>Nahi</Button></div></CardContent></Card>}
           {customerChoices.length > 0 && <Card className="chat-attachment" variant="outlined"><CardContent><Typography fontWeight={700}>Sahi customer chunein</Typography>{customerChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceCustomer(candidate)}>{candidate.name} · ID {candidate.code} · {candidate.locality || "इलाका दर्ज नहीं"}</Button>)}</CardContent></Card>}
           {productChoices.length > 0 && <Card className="chat-attachment" variant="outlined"><CardContent><Typography fontWeight={700}>Sahi product chunein</Typography>{productChoices.map(candidate => <Button key={candidate.id} fullWidth sx={{ mt: 1, justifyContent: "flex-start" }} variant="outlined" onClick={() => chooseVoiceProduct(candidate)}>{candidate.name} · {candidate.unit} · {money(candidate.price_paise)} / {candidate.unit}</Button>)}</CardContent></Card>}
-          {voiceDraft && <Card className="chat-attachment chat-review" variant="outlined"><CardContent><Typography fontWeight={700}>{voiceDraft.summary}</Typography><div className="toolbar" style={{ marginTop: 10 }}><Button size="small" variant="contained" onClick={async () => { const action = voicePending.current; if (!action) return; voicePending.current = null; setVoiceDraft(null); const saved = await save(action.payload); if (saved?.id) speakSavedBalance(action.payload, saved); else replyToVoice(saved?.pending ? "एंट्री sync के लिए रुकी है।" : "हिसाब सेव नहीं हुआ। कृपया दोबारा जाँचिए।", false); }}>Confirm</Button><Button size="small" onClick={editVoiceDraft}>Edit</Button><Button size="small" color="error" onClick={() => { voicePending.current = null; setVoiceDraft(null); voiceConversation.current = []; replyToVoice("ठीक है, यह एंट्री रद्द कर दी।", false); }}>Cancel</Button></div></CardContent></Card>}
+          {voiceDraft && <Card className="chat-attachment chat-review" variant="outlined"><CardContent>
+            <Typography fontWeight={700}>{voiceDraft.summary}</Typography>
+            <div className="toolbar" style={{ marginTop: 10 }}>
+              <Button size="small" variant="contained" disabled={actionBusy || !voicePending.current} onClick={() => void confirmVoiceAction()}>Confirm</Button>
+              <Button size="small" disabled={actionBusy} onClick={editVoiceDraft}>Edit</Button>
+              <Button size="small" color="error" disabled={actionBusy} onClick={() => { voicePending.current = null; setVoiceDraft(null); voiceConversation.current = []; replyToVoice("ठीक है, यह एंट्री रद्द कर दी।", false); }}>Cancel</Button>
+            </div>
+          </CardContent></Card>}
           {monthlyDuesPage && <Card className="chat-attachment" variant="outlined"><CardContent><Typography fontWeight={700}>{formatMonth(monthlyDuesPage.period)} · {monthlyDuesPage.customerCount} customers · total {money(monthlyDuesPage.totalPaise)}</Typography>{monthlyDuesPage.customers.map(person => <div className="ledger-line" key={person.id}><span>{person.name} · ID {person.code} · {person.locality || "—"}</span><strong>{money(person.balancePaise)}</strong></div>)}{monthlyDuesPage.nextOffset !== null && <Button onClick={() => void loadMoreMonthlyDues()}>Aur dikhayein</Button>}</CardContent></Card>}
           <div ref={chatEndRef} />
         </div>
